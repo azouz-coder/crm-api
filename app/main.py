@@ -1,7 +1,6 @@
 import os
 
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 
 from app.database import init_db
 from app.customers_router import router as customers_router
@@ -21,12 +20,6 @@ def create_app() -> FastAPI:
     init_db()
 
     os.makedirs(UPLOADS_DIR, exist_ok=True)
-
-    app.mount(
-        "/uploads",
-        StaticFiles(directory=UPLOADS_DIR),
-        name="uploads",
-    )
 
     app.include_router(users_router)
     app.include_router(customers_router)

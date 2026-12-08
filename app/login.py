@@ -1,31 +1,22 @@
 from fastapi import Depends, HTTPException
 from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy import select
 
-from app.database import get_connection
+from app.database import get_session
 from app.logger import logger
+from app.models import User
 from app.security_password import verify_password
 from app.tokens import create_access_token, create_refresh_token
 
 
 def login(data: OAuth2PasswordRequestForm = Depends()):
-    conn = None
-
     try:
-        conn = get_connection()
-        cursor = conn.cursor()
+        with get_session() as session:
+            user = session.scalar(
+                select(User).where(User.email == data.username)
+            )
 
-        cursor.execute(
-            """
-            SELECT id, email, password, is_active, is_verified
-            FROM users
-            WHERE email=?
-            """,
-            (data.username,),
-        )
-
-        row = cursor.fetchone()
-
-        if row is None:
+        if user is None:
             logger.warning(
                 "Login failed: email not found"
             )
@@ -34,7 +25,7 @@ def login(data: OAuth2PasswordRequestForm = Depends()):
                 detail="Invalid email or password",
             )
 
-        if not verify_password(data.password, row[2]):
+        if not verify_password(data.password, user.password):
             logger.warning(
                 "Login failed: invalid password for email %s",
                 data.username,
@@ -44,20 +35,20 @@ def login(data: OAuth2PasswordRequestForm = Depends()):
                 detail="Invalid email or password",
             )
 
-        if not row[3]:
+        if not user.is_active:
             logger.warning(
                 "Login failed: inactive user %s",
-                row[0],
+                user.id,
             )
             raise HTTPException(
                 status_code=403,
                 detail="User account is inactive",
             )
 
-        if not row[4]:
+        if not user.is_verified:
             logger.warning(
                 "Login failed: email not verified for user %s",
-                row[0],
+                user.id,
             )
             raise HTTPException(
                 status_code=403,
@@ -65,14 +56,14 @@ def login(data: OAuth2PasswordRequestForm = Depends()):
             )
 
         access_token = create_access_token(
-            data={"sub": str(row[0])}
+            data={"sub": str(user.id)}
         )
 
-        refresh_token = create_refresh_token(row[0])[0]
+        refresh_token = create_refresh_token(user.id)[0]
 
         logger.info(
             "User logged in successfully: %s",
-            row[0],
+            user.id,
         )
 
         return {
@@ -85,9 +76,6 @@ def login(data: OAuth2PasswordRequestForm = Depends()):
         raise
 
     except Exception:
-        if conn is not None:
-            conn.rollback()
-
         logger.exception(
             "Unexpected error during login"
         )
@@ -96,7 +84,3 @@ def login(data: OAuth2PasswordRequestForm = Depends()):
             status_code=500,
             detail="Login failed",
         )
-
-    finally:
-        if conn is not None:
-            conn.close()

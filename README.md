@@ -1,6 +1,6 @@
 # CRM API
 
-A RESTful CRM API built with FastAPI and SQLite.
+A RESTful CRM API built with FastAPI, SQLAlchemy and SQLite.
 
 This project provides user authentication and role-based authorization, customer and order management, email verification, password reset, refresh tokens, file uploads, search, filtering, pagination, logging, and automated tests.
 
@@ -53,6 +53,7 @@ The API has three roles:
 - Python
 - FastAPI
 - SQLite
+- SQLAlchemy
 - Pydantic
 - JWT
 - Passlib
@@ -74,6 +75,7 @@ crm-api/
 │   ├── logger.py
 │   ├── login.py
 │   ├── main.py
+│   ├── models.py
 │   ├── orders_router.py
 │   ├── password_reset.py
 │   ├── schema.py
@@ -141,7 +143,7 @@ Orders
 File uploads
 Role permissions
 Database
-The application uses SQLite.
+The application uses SQLite through SQLAlchemy.
 The database is created locally when the application initializes.
 Database files are excluded from Git using .gitignore.
 Security
@@ -163,4 +165,4 @@ http://127.0.0.1:8000/docs
 Project Status
 This project was built as a backend practice and portfolio project to apply authentication, authorization, database operations, API design, testing, and security concepts using FastAPI.
 The current version uses SQLite.
-Future projects/phases will cover technologies such as PostgreSQL, SQLAlchemy, Alembic, Docker, deployment, and external automation integrations.
+Future projects/phases will cover technologies such as PostgreSQL, Alembic, Docker, deployment, and external automation integrations.

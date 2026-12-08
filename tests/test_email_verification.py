@@ -3,6 +3,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from db_helpers import get_connection
 from fastapi.testclient import TestClient
 
 import app.database as database
@@ -50,7 +51,7 @@ def create_test_user():
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -98,12 +99,12 @@ def test_verification_with_correct_token(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
             """
-            SELECT is_verified
+            SELECT is_verified, is_active
             FROM users
             WHERE id=?
             """,
@@ -113,6 +114,7 @@ def test_verification_with_correct_token(client):
         row = cursor.fetchone()
 
         assert row[0] == 1
+        assert row[1] == 1
 
     finally:
         if conn is not None:
@@ -133,7 +135,7 @@ def test_verification_with_incorrect_token(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -171,7 +173,7 @@ def test_verification_with_expired_token(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -203,7 +205,7 @@ def test_verification_with_expired_token(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -240,3 +242,24 @@ def test_verification_token_cannot_be_used_twice(client):
     )
 
     assert second_response.status_code == 401
+
+def test_verification_activates_new_account(client):
+    user_id = create_test_user()
+
+    conn = get_connection()
+    conn.execute("UPDATE users SET is_active=0 WHERE id=?", (user_id,))
+    conn.commit()
+    conn.close()
+
+    token = verification_email(user_id)
+
+    assert client.get(f"/users/verify/{token}").status_code == 200
+
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT is_active FROM users WHERE id=?",
+        (user_id,),
+    ).fetchone()
+    conn.close()
+
+    assert row[0] == 1

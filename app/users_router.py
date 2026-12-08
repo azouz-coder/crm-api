@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi.responses import HTMLResponse
 from fastapi.security import OAuth2PasswordRequestForm
 
 from app.crud_users import (
@@ -21,6 +22,7 @@ from app.password_reset import (
 )
 from app.schema import (
     CreateUser,
+    RefreshRequest,
     ResetPassword,
     ResponseLogin,
     ResponseUser,
@@ -47,7 +49,7 @@ router = APIRouter(
 
 
 @router.post("/", status_code=201)
-async def create_users(
+def create_users(
     user: CreateUser,
     current_user=Depends(
         require_admin(["admin"])
@@ -76,34 +78,73 @@ async def create_users(
 
 
 @router.get("/verify/{token}")
-async def verify_email(token: str):
+def verify_email(token: str):
     return get_verification(token)
 
 
 @router.post("/forgot_password")
-async def forgot_passwords(email: str):
+def forgot_passwords(
+    email: str,
+    background_tasks: BackgroundTasks,
+):
     token = forgot_password(email)
 
-    email_sent = send_password_reset(
-        email,
-        token,
-    )
+    if token is not None:
+        background_tasks.add_task(
+            send_password_reset,
+            email,
+            token,
+        )
 
-    if not email_sent:
-        return {
-            "message": "Could not send password reset email.",
-        }
-
+    # Same reply for every email, so nobody can discover accounts.
     return {
         "message": (
-            "Password reset instructions "
-            "have been sent to your email."
+            "If this account exists, password reset "
+            "instructions will be sent to its email."
         ),
     }
 
 
+RESET_PASSWORD_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reset password</title>
+</head>
+<body>
+<h1>Reset password</h1>
+<form id="form">
+<label>New password <input id="password" type="password" minlength="8" maxlength="128" required></label>
+<button type="submit">Change password</button>
+</form>
+<p id="message"></p>
+<script>
+const token = new URLSearchParams(location.hash.slice(1)).get("token");
+document.getElementById("form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const response = await fetch("reset_password", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({token: token, new_password: document.getElementById("password").value})
+  });
+  document.getElementById("message").textContent = response.ok
+    ? "Password changed successfully."
+    : "Could not change the password. Request a new link.";
+});
+</script>
+</body>
+</html>
+"""
+
+
+@router.get("/reset_password", response_class=HTMLResponse)
+def reset_password_page():
+    return RESET_PASSWORD_PAGE
+
+
 @router.post("/reset_password")
-async def reset_passwords(
+def reset_passwords(
     reset: ResetPassword,
 ):
     return password_reset(reset)
@@ -113,7 +154,7 @@ async def reset_passwords(
     "/login",
     response_model=ResponseLogin,
 )
-async def user_login(
+def user_login(
     data: OAuth2PasswordRequestForm = Depends(),
 ):
     return login(data)
@@ -123,7 +164,7 @@ async def user_login(
     "/me",
     response_model=ResponseUser,
 )
-async def get_me(
+def get_me(
     token: str = Depends(auth2_scheme),
 ):
     return get_me_user(token)
@@ -133,22 +174,23 @@ async def get_me(
     "/refresh",
     response_model=ResponseLogin,
 )
-async def refresh_token(
-    refresh_token: str,
+def refresh_token(
+    data: RefreshRequest,
 ):
-    row = verify_refresh_token(refresh_token)
+    row = verify_refresh_token(data.refresh_token)
+
+    # Revoke first, so the same token cannot be used twice.
+    revoked_token(data.refresh_token)
 
     new_access = create_access_token(
         data={
-            "sub": str(row[1]),
+            "sub": str(row.user_id),
         }
     )
 
     new_refresh = create_refresh_token(
-        row[1]
+        row.user_id
     )[0]
-
-    revoked_token(refresh_token)
 
     return {
         "access_token": new_access,
@@ -161,7 +203,7 @@ async def refresh_token(
     "/",
     response_model=list[ResponseUser],
 )
-async def read_users(
+def read_users(
     current_user=Depends(
         require_admin(["admin"])
     ),
@@ -169,11 +211,31 @@ async def read_users(
     return crud_get_users()
 
 
+@router.post("/{user_id}/resend_verification")
+def resend_verification(
+    user_id: int,
+    current_user=Depends(
+        require_admin(["admin"])
+    ),
+):
+    user = crud_get_user_id(user_id)
+    token = verification_email(user_id)
+
+    if not send_verification_email(user["email"], token):
+        return {
+            "message": "The verification email could not be sent.",
+        }
+
+    return {
+        "message": "Verification email sent.",
+    }
+
+
 @router.get(
     "/{user_id}",
     response_model=ResponseUser,
 )
-async def read_user(
+def read_user(
     user_id: int,
     current_user=Depends(
         require_admin(["admin"])
@@ -185,7 +247,7 @@ async def read_user(
 @router.put(
     "/{user_id}",
 )
-async def updated_user(
+def updated_user(
     user_id: int,
     user: UpdateUser,
     current_user=Depends(
@@ -201,7 +263,7 @@ async def updated_user(
 @router.put(
     "/role/{user_id}",
 )
-async def update_role(
+def update_role(
     user_id: int,
     role: str,
     current_user=Depends(
@@ -217,7 +279,7 @@ async def update_role(
 @router.delete(
     "/{user_id}",
 )
-async def deleted_user(
+def deleted_user(
     user_id: int,
     current_user=Depends(
         require_admin(["admin"])

@@ -1,6 +1,7 @@
 import os
 
 import pytest
+from db_helpers import get_connection
 from fastapi.testclient import TestClient
 
 import app.database as database
@@ -34,7 +35,7 @@ def create_test_user():
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -89,7 +90,7 @@ def test_valid_refresh_token(client):
 
     refresh_response = client.post(
         "/users/refresh",
-        params={
+        json={
             "refresh_token": old_refresh_token,
         },
     )
@@ -105,7 +106,7 @@ def test_valid_refresh_token(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -152,7 +153,7 @@ def test_revoked_refresh_token(client):
 
     refresh_response = client.post(
         "/users/refresh",
-        params={
+        json={
             "refresh_token": old_refresh_token,
         },
     )
@@ -161,7 +162,7 @@ def test_revoked_refresh_token(client):
 
     second_refresh_response = client.post(
         "/users/refresh",
-        params={
+        json={
             "refresh_token": old_refresh_token,
         },
     )
@@ -172,7 +173,7 @@ def test_revoked_refresh_token(client):
 def test_invalid_refresh_token(client):
     response = client.post(
         "/users/refresh",
-        params={
+        json={
             "refresh_token": "999999999",
         },
     )
@@ -190,7 +191,7 @@ def test_expired_refresh_token(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -215,7 +216,7 @@ def test_expired_refresh_token(client):
 
     response = client.post(
         "/users/refresh",
-        params={
+        json={
             "refresh_token": token,
         },
     )
@@ -231,7 +232,7 @@ def test_refresh_token_for_inactive_user(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -253,7 +254,7 @@ def test_refresh_token_for_inactive_user(client):
 
     response = client.post(
         "/users/refresh",
-        params={
+        json={
             "refresh_token": token,
         },
     )

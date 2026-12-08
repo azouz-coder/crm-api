@@ -2,6 +2,7 @@ import io
 import os
 
 import pytest
+from db_helpers import get_connection
 from fastapi.testclient import TestClient
 
 import app.database as database
@@ -35,7 +36,7 @@ def create_test_admin():
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -74,7 +75,7 @@ def create_test_customer():
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -142,7 +143,7 @@ def test_correct_file(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(

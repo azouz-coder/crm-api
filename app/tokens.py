@@ -6,10 +6,11 @@ from datetime import datetime, timedelta, timezone
 
 from dotenv import load_dotenv
 from fastapi import Depends, HTTPException
-from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
+from sqlalchemy import select, update
 
-from app.database import get_connection
+from app.database import get_session
+from app.models import RefreshToken, User
 from app.security_password import auth2_scheme
 from app.logger import logger
 
@@ -51,148 +52,89 @@ def create_access_token(data: dict) -> str:
     )
 
 
-def verify_access_token(token: str):
-    conn = None
-
+def verify_access_token(token: str) -> User:
     try:
         payload = jwt.decode(
             token,
             SECRET_KEY,
             algorithms=[ALGORITHM],
         )
-
-        user_id = payload.get("sub")
-
-        if payload.get("token_type") != "access":
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid access token",
-            )
-
-        if user_id is None:
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid access token",
-            )
-
-        try:
-            user_id = int(user_id)
-        except (TypeError, ValueError):
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid access token",
-            )
-
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            SELECT id, name, email, password, role,
-                   is_active, created_at, is_verified
-            FROM users
-            WHERE id=?
-            """,
-            (user_id,),
-        )
-
-        row = cursor.fetchone()
-
-        if row is None:
-            logger.warning(
-                "Access token belongs to a deleted user: %s",
-                user_id,
-            )
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid access token",
-            )
-
-        if not row[5]:
-            raise HTTPException(
-                status_code=403,
-                detail="User account is inactive",
-            )
-
-        return row
-
-    except HTTPException:
-        raise
-
     except JWTError:
         raise HTTPException(
             status_code=401,
             detail="Invalid access token",
         )
 
-    finally:
-        if conn is not None:
-            conn.close()
+    user_id = payload.get("sub")
+
+    if payload.get("token_type") != "access" or user_id is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid access token",
+        )
+
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid access token",
+        )
+
+    with get_session() as session:
+        user = session.get(User, user_id)
+
+    if user is None:
+        logger.warning(
+            "Access token belongs to a deleted user: %s",
+            user_id,
+        )
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid access token",
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=403,
+            detail="User account is inactive",
+        )
+
+    return user
 
 
 def create_refresh_token(user_id: int):
-    conn = None
-
     try:
-        conn = get_connection()
-        cursor = conn.cursor()
+        with get_session() as session:
+            # Make sure the user exists
+            if session.get(User, user_id) is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="User not found",
+                )
 
-        # Make sure the user exists
-        cursor.execute(
-            "SELECT id FROM users WHERE id=?",
-            (user_id,),
-        )
+            token = secrets.token_urlsafe(36)
+            token_hash = hashlib.sha256(token.encode()).hexdigest()
 
-        if cursor.fetchone() is None:
-            raise HTTPException(
-                status_code=404,
-                detail="User not found",
+            now = datetime.now(timezone.utc)
+            expires_at = (
+                now + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+            ).isoformat()
+            created_at = now.isoformat()
+
+            session.add(
+                RefreshToken(
+                    user_id=user_id,
+                    hash_refresh=token_hash,
+                    token_type="refresh",
+                    expires_at=expires_at,
+                    create_at=created_at,
+                    revoked=1,
+                )
             )
+            session.commit()
 
-        token = secrets.token_urlsafe(36)
-
-        token_hash = hashlib.sha256(
-            token.encode()
-        ).hexdigest()
-
-        expires_at = (
-            datetime.now(timezone.utc)
-            + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
-        ).isoformat()
-
-        created_at = datetime.now(
-            timezone.utc
-        ).isoformat()
-
-        cursor.execute(
-            """
-            INSERT INTO refresh_tokens
-            (
-                user_id,
-                hash_refresh,
-                token_type,
-                expires_at,
-                create_at,
-                revoked
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                user_id,
-                token_hash,
-                "refresh",
-                expires_at,
-                created_at,
-                1,
-            ),
-        )
-
-        conn.commit()
-
-        logger.info(
-            "Refresh token created for user: %s",
-            user_id,
-        )
+        logger.info("Refresh token created for user: %s", user_id)
 
         return (
             token,
@@ -205,78 +147,39 @@ def create_refresh_token(user_id: int):
         raise
 
     except Exception:
-        if conn is not None:
-            conn.rollback()
-
-        logger.exception(
-            "Error while creating refresh token"
-        )
-
+        logger.exception("Error while creating refresh token")
         raise HTTPException(
             status_code=500,
             detail="Could not create refresh token",
         )
 
-    finally:
-        if conn is not None:
-            conn.close()
 
+def verify_refresh_token(token: str) -> RefreshToken:
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
 
-def verify_refresh_token(token: str):
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        token_hash = hashlib.sha256(
-            token.encode()
-        ).hexdigest()
-
-        cursor.execute(
-            """
-            SELECT
-                id,
-                user_id,
-                hash_refresh,
-                token_type,
-                expires_at,
-                create_at,
-                revoked
-            FROM refresh_tokens
-            WHERE hash_refresh=?
-            """,
-            (token_hash,),
+    with get_session() as session:
+        row = session.scalar(
+            select(RefreshToken).where(
+                RefreshToken.hash_refresh == token_hash
+            )
         )
 
-        row = cursor.fetchone()
-
-        if row is None:
+        if row is None or row.token_type != "refresh":
             raise HTTPException(
                 status_code=401,
                 detail="Invalid refresh token",
             )
 
-        if row[3] != "refresh":
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid refresh token",
-            )
-
-        if not row[6]:
+        if not row.revoked:
             raise HTTPException(
                 status_code=401,
                 detail="Refresh token has been revoked",
             )
 
         try:
-            expires_at = datetime.fromisoformat(
-                row[4]
-            )
+            expires_at = datetime.fromisoformat(row.expires_at)
         except ValueError:
-            logger.exception(
-                "Invalid refresh token expiration date"
-            )
+            logger.exception("Invalid refresh token expiration date")
             raise HTTPException(
                 status_code=500,
                 detail="Invalid refresh token data",
@@ -288,17 +191,7 @@ def verify_refresh_token(token: str):
                 detail="Refresh token has expired",
             )
 
-        cursor.execute(
-            """
-            SELECT id, name, email, password, role,
-                   is_active, created_at, is_verified
-            FROM users
-            WHERE id=?
-            """,
-            (row[1],),
-        )
-
-        user = cursor.fetchone()
+        user = session.get(User, row.user_id)
 
         if user is None:
             raise HTTPException(
@@ -306,7 +199,7 @@ def verify_refresh_token(token: str):
                 detail="Invalid refresh token",
             )
 
-        if not user[5]:
+        if not user.is_active:
             raise HTTPException(
                 status_code=403,
                 detail="User account is inactive",
@@ -314,79 +207,54 @@ def verify_refresh_token(token: str):
 
         return row
 
-    except HTTPException:
-        raise
-
-    finally:
-        if conn is not None:
-            conn.close()
-
 
 def revoked_token(token: str):
-    conn = None
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
 
     try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        token_hash = hashlib.sha256(
-            token.encode()
-        ).hexdigest()
-
-        cursor.execute(
-            """
-            UPDATE refresh_tokens
-            SET revoked=0
-            WHERE hash_refresh=? AND revoked=1
-            """,
-            (token_hash,),
-        )
-
-        if cursor.rowcount == 0:
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid or revoked refresh token",
+        with get_session() as session:
+            result = session.execute(
+                update(RefreshToken)
+                .where(
+                    RefreshToken.hash_refresh == token_hash,
+                    RefreshToken.revoked == 1,
+                )
+                .values(revoked=0)
             )
 
-        conn.commit()
+            if result.rowcount == 0:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Invalid or revoked refresh token",
+                )
 
-        logger.info(
-            "Refresh token revoked successfully"
-        )
+            session.commit()
+
+        logger.info("Refresh token revoked successfully")
 
     except HTTPException:
         raise
 
     except Exception:
-        if conn is not None:
-            conn.rollback()
-
-        logger.exception(
-            "Error while revoking refresh token"
-        )
-
+        logger.exception("Error while revoking refresh token")
         raise HTTPException(
             status_code=500,
             detail="Could not revoke refresh token",
         )
-
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def require_admin(roles: list[str]):
     def role_token(
         token: str = Depends(auth2_scheme),
     ):
-        row = verify_access_token(token)
+        user = verify_access_token(token)
 
-        if row[4] not in roles:
+        if user.role not in roles:
             raise HTTPException(
                 status_code=403,
                 detail="You don't have permission",
             )
 
-        return row
+        return user
 
     return role_token

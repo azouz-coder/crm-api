@@ -1,202 +1,128 @@
 import os
-import sqlite3
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
-from app.database import get_connection
+from app.database import get_session
 from app.logger import logger
+from app.models import Customer
+
+
+def _customer_to_dict(customer: Customer) -> dict:
+    return {
+        "id": customer.id,
+        "name": customer.name,
+        "email": customer.email,
+        "phone": customer.phone,
+        "company": customer.company,
+        "status": customer.status,
+        "created_at": customer.created_at,
+    }
+
+
+def _get_customer_or_404(session, customer_id: int) -> Customer:
+    customer = session.get(Customer, customer_id)
+
+    if customer is None:
+        logger.warning("Customer id not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Customer not found"
+        )
+
+    return customer
 
 
 def create_customer(customer):
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            "SELECT id FROM customers WHERE email=?",
-            (customer.email,)
+    with get_session() as session:
+        existing = session.scalar(
+            select(Customer.id).where(Customer.email == customer.email)
         )
 
-        if cursor.fetchone():
+        if existing is not None:
             logger.warning("Customer email already exists")
             raise HTTPException(
                 status_code=409,
                 detail="Customer already exists"
             )
 
-        cursor.execute(
-            """
-            INSERT INTO customers
-            (name, email, phone, company, status)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                customer.name,
-                customer.email,
-                customer.phone,
-                customer.company,
-                "active"
+        session.add(
+            Customer(
+                name=customer.name,
+                email=customer.email,
+                phone=customer.phone,
+                company=customer.company,
+                status="active",
             )
         )
 
-        conn.commit()
+        try:
+            session.commit()
+        except IntegrityError:
+            logger.warning("Customer creation violated a database constraint")
+            raise HTTPException(
+                status_code=409,
+                detail="Customer already exists"
+            )
 
         logger.info("Customer created successfully")
 
-    except HTTPException:
-        raise
-
-    finally:
-        if conn is not None:
-            conn.close()
-
 
 def get_customers():
-    conn = None
+    with get_session() as session:
+        customers = session.scalars(select(Customer)).all()
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            SELECT id, name, email, phone, company, status, created_at
-            FROM customers
-            """
-        )
-
-        rows = cursor.fetchall()
-
-        return [
-            {
-                "id": row[0],
-                "name": row[1],
-                "email": row[2],
-                "phone": row[3],
-                "company": row[4],
-                "status": row[5],
-                "created_at": row[6]
-            }
-            for row in rows
-        ]
-
-    finally:
-        if conn is not None:
-            conn.close()
+        return [_customer_to_dict(customer) for customer in customers]
 
 
 def get_customer_by_id(customer_id: int):
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            SELECT id, name, email, phone, company, status, created_at
-            FROM customers
-            WHERE id=?
-            """,
-            (customer_id,)
+    with get_session() as session:
+        return _customer_to_dict(
+            _get_customer_or_404(session, customer_id)
         )
-
-        row = cursor.fetchone()
-
-        if row is None:
-            logger.warning("Customer id not found")
-            raise HTTPException(
-                status_code=404,
-                detail="Customer not found"
-            )
-
-        return {
-            "id": row[0],
-            "name": row[1],
-            "email": row[2],
-            "phone": row[3],
-            "company": row[4],
-            "status": row[5],
-            "created_at": row[6]
-        }
-
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def update_customer(customer_id: int, customer):
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            "SELECT id FROM customers WHERE id=?",
-            (customer_id,)
-        )
-
-        if cursor.fetchone() is None:
-            logger.warning("Customer id not found")
-            raise HTTPException(
-                status_code=404,
-                detail="Customer not found"
-            )
-
-        values = []
-        params = []
-
-        if customer.name is not None:
-            values.append("name=?")
-            params.append(customer.name)
+    with get_session() as session:
+        db_customer = _get_customer_or_404(session, customer_id)
 
         if customer.email is not None:
-            cursor.execute(
-                "SELECT id FROM customers WHERE email=? AND id!=?",
-                (customer.email, customer_id)
+            other = session.scalar(
+                select(Customer.id).where(
+                    Customer.email == customer.email,
+                    Customer.id != customer_id,
+                )
             )
 
-            if cursor.fetchone():
+            if other is not None:
                 logger.warning("Customer email already exists")
                 raise HTTPException(
                     status_code=409,
                     detail="Customer email already exists"
                 )
 
-            values.append("email=?")
-            params.append(customer.email)
+        changes = customer.model_dump(exclude_none=True)
 
-        if customer.phone is not None:
-            values.append("phone=?")
-            params.append(customer.phone)
-
-        if customer.company is not None:
-            values.append("company=?")
-            params.append(customer.company)
-
-        if customer.status is not None:
-            values.append("status=?")
-            params.append(customer.status)
-
-        if not values:
+        if not changes:
             logger.warning("No customer fields provided for update")
             raise HTTPException(
                 status_code=400,
                 detail="No fields to update"
             )
 
-        params.append(customer_id)
+        for field, value in changes.items():
+            setattr(db_customer, field, value)
 
-        cursor.execute(
-            f"UPDATE customers SET {','.join(values)} WHERE id=?",
-            params
-        )
-
-        conn.commit()
+        try:
+            session.commit()
+        except IntegrityError:
+            logger.warning("Customer update violated a database constraint")
+            raise HTTPException(
+                status_code=409,
+                detail="Customer update conflicts with existing data"
+            )
 
         logger.info("Customer updated successfully")
 
@@ -204,58 +130,27 @@ def update_customer(customer_id: int, customer):
             "message": "Customer updated successfully"
         }
 
-    except HTTPException:
-        raise
-
-    except sqlite3.IntegrityError:
-        if conn is not None:
-            conn.rollback()
-
-        logger.warning("Customer update violated a database constraint")
-
-        raise HTTPException(
-            status_code=409,
-            detail="Customer update conflicts with existing data"
-        )
-
-    finally:
-        if conn is not None:
-            conn.close()
-
 
 def delete_customer(customer_id: int):
-    conn = None
+    with get_session() as session:
+        customer = _get_customer_or_404(session, customer_id)
+        file_path = customer.file
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
+        session.delete(customer)
+        session.commit()
 
-        cursor.execute(
-            "DELETE FROM customers WHERE id=?",
-            (customer_id,)
-        )
+    # Remove the uploaded file only after the database delete succeeds.
+    if file_path and os.path.isfile(file_path):
+        try:
+            os.remove(file_path)
+        except OSError:
+            logger.exception("Could not delete customer file")
 
-        if cursor.rowcount == 0:
-            logger.warning("Customer id not found")
-            raise HTTPException(
-                status_code=404,
-                detail="Customer not found"
-            )
+    logger.info("Customer deleted successfully")
 
-        conn.commit()
-
-        logger.info("Customer deleted successfully")
-
-        return {
-            "message": "Customer deleted successfully"
-        }
-
-    except HTTPException:
-        raise
-
-    finally:
-        if conn is not None:
-            conn.close()
+    return {
+        "message": "Customer deleted successfully"
+    }
 
 
 def crud_search_costomer(
@@ -265,107 +160,41 @@ def crud_search_costomer(
     limit: int = 5,
     offset: int = 0
 ):
-    conn = None
+    query = select(Customer)
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
+    if name:
+        query = query.where(Customer.name.like(f"%{name}%"))
 
-        conditions = []
-        params = []
+    if email:
+        query = query.where(Customer.email == email)
 
-        if name:
-            conditions.append("name LIKE ?")
-            params.append(f"%{name}%")
+    if status:
+        query = query.where(Customer.status == status)
 
-        if email:
-            conditions.append("email = ?")
-            params.append(email)
+    query = query.order_by(Customer.id.desc()).limit(limit).offset(offset)
 
-        if status:
-            conditions.append("status = ?")
-            params.append(status)
+    with get_session() as session:
+        customers = session.scalars(query).all()
 
-        where = ""
-
-        if conditions:
-            where = " WHERE " + " AND ".join(conditions)
-
-        params.extend([limit, offset])
-
-        cursor.execute(
-            f"""
-            SELECT id, name, email, phone, company, status, created_at
-            FROM customers
-            {where}
-            ORDER BY id DESC
-            LIMIT ? OFFSET ?
-            """,
-            params
-        )
-
-        rows = cursor.fetchall()
-
-        return [
-            {
-                "id": row[0],
-                "name": row[1],
-                "email": row[2],
-                "phone": row[3],
-                "company": row[4],
-                "status": row[5],
-                "created_at": row[6]
-            }
-            for row in rows
-        ]
-
-    finally:
-        if conn is not None:
-            conn.close()
+        return [_customer_to_dict(customer) for customer in customers]
 
 
 def crud_get_file(customer_id: int):
-    conn = None
+    with get_session() as session:
+        path = _get_customer_or_404(session, customer_id).file
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            "SELECT file FROM customers WHERE id=?",
-            (customer_id,)
+    if path is None:
+        logger.warning("Customer file not found")
+        raise HTTPException(
+            status_code=404,
+            detail="File not found"
         )
 
-        row = cursor.fetchone()
+    if not os.path.isfile(path):
+        logger.error("Customer file is missing from storage")
+        raise HTTPException(
+            status_code=404,
+            detail="File not found"
+        )
 
-        if row is None:
-            logger.warning("Customer id not found")
-            raise HTTPException(
-                status_code=404,
-                detail="Customer not found"
-            )
-
-        if row[0] is None:
-            logger.warning("Customer file not found")
-            raise HTTPException(
-                status_code=404,
-                detail="File not found"
-            )
-
-        path = row[0]
-
-        if not os.path.isfile(path):
-            logger.error("Customer file is missing from storage")
-            raise HTTPException(
-                status_code=404,
-                detail="File not found"
-            )
-
-        return FileResponse(path)
-
-    except HTTPException:
-        raise
-
-    finally:
-        if conn is not None:
-            conn.close()
+    return FileResponse(path)
