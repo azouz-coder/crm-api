@@ -33,6 +33,10 @@ class UpdateUser(BaseModel):
     email: EmailStr | None = None
 
 
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=1)
+
+
 class ResetPassword(BaseModel):
     token: str = Field(min_length=1)
     new_password: str = Field(

@@ -78,7 +78,7 @@ def send_password_reset(
     token: str,
 ) -> bool:
     reset_url = (
-        f"{RESET_PASSWORD_URL}?token={token}"
+        f"{RESET_PASSWORD_URL}#token={token}"
     )
 
     content = (

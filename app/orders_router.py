@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from app.crud_orders import (
     create_order,
@@ -23,11 +23,11 @@ router = APIRouter(
     "/search",
     response_model=list[ResponseOrders],
 )
-async def search_orders(
+def search_orders(
     title: str = None,
     status: str = None,
-    limit: int = 5,
-    offset: int = 0,
+    limit: int = Query(5, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
     ),
@@ -41,7 +41,7 @@ async def search_orders(
 
 
 @router.post("/{customer_id}")
-async def create_orders(
+def create_orders(
     customer_id: int,
     order: CreateOrder,
     current_user=Depends(
@@ -58,7 +58,7 @@ async def create_orders(
     "/",
     response_model=list[ResponseOrders],
 )
-async def read_orders(
+def read_orders(
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
     ),
@@ -70,7 +70,7 @@ async def read_orders(
     "/{order_id}",
     response_model=ResponseOrders,
 )
-async def read_order(
+def read_order(
     order_id: int,
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
@@ -80,7 +80,7 @@ async def read_order(
 
 
 @router.put("/{order_id}")
-async def update_order(
+def update_order(
     order_id: int,
     order: UpdateOrder,
     current_user=Depends(
@@ -94,7 +94,7 @@ async def update_order(
 
 
 @router.patch("/{order_id}/status")
-async def update_order_status(
+def update_order_status(
     order_id: int,
     status: str,
     current_user=Depends(
@@ -108,7 +108,7 @@ async def update_order_status(
 
 
 @router.delete("/{order_id}")
-async def delete_order(
+def delete_order(
     order_id: int,
     current_user=Depends(
         require_admin(["admin"])

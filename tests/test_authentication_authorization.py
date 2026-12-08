@@ -1,6 +1,7 @@
 import os
 
 import pytest
+from db_helpers import get_connection
 from fastapi.testclient import TestClient
 
 import app.database as database
@@ -46,7 +47,7 @@ def create_test_user(
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         password_hash = hash_password("ahmedtest")
@@ -203,7 +204,7 @@ def test_authorization_admin_delete_user(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -253,7 +254,7 @@ def test_authorization_sales_delete_user(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -303,7 +304,7 @@ def test_authorization_support_delete_user(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(

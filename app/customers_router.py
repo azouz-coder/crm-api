@@ -1,7 +1,7 @@
 import os
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 
 from app.crud_customers import (
     create_customer,
@@ -14,7 +14,9 @@ from app.crud_customers import (
 )
 from app.schema import CreateCustomer, UpdateCustomer
 from app.tokens import require_admin
-from app.database import get_connection
+from app.database import get_session
+from app.logger import logger
+from app.models import Customer
 
 
 router = APIRouter(
@@ -32,12 +34,12 @@ MAX_FILE_SIZE = 5 * 1024 * 1024
 
 
 @router.get("/search")
-async def search_customers(
+def search_customers(
     name: str = None,
     email: str = None,
     status: str = None,
-    limit: int = 5,
-    offset: int = 0,
+    limit: int = Query(5, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
     ),
@@ -52,7 +54,7 @@ async def search_customers(
 
 
 @router.get("/file/{customer_id}")
-async def get_file(
+def get_file(
     customer_id: int,
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
@@ -62,7 +64,7 @@ async def get_file(
 
 
 @router.post("/")
-async def create_customers(
+def create_customers(
     customer: CreateCustomer,
     current_user=Depends(
         require_admin(["admin", "sales"])
@@ -76,7 +78,7 @@ async def create_customers(
 
 
 @router.get("/")
-async def get_all_customers(
+def get_all_customers(
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
     ),
@@ -85,7 +87,7 @@ async def get_all_customers(
 
 
 @router.get("/{customer_id}")
-async def get_customer(
+def get_customer(
     customer_id: int,
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
@@ -95,7 +97,7 @@ async def get_customer(
 
 
 @router.patch("/{customer_id}")
-async def update_customer_by_id(
+def update_customer_by_id(
     customer_id: int,
     customer: UpdateCustomer,
     current_user=Depends(
@@ -106,7 +108,7 @@ async def update_customer_by_id(
 
 
 @router.delete("/{customer_id}")
-async def delete_customer_by_id(
+def delete_customer_by_id(
     customer_id: int,
     current_user=Depends(
         require_admin(["admin"])
@@ -123,7 +125,7 @@ async def upload_file(
         require_admin(["admin", "sales"])
     ),
 ):
-    conn = None
+    session = None
     file_path = None
 
     try:
@@ -134,18 +136,12 @@ async def upload_file(
                 detail="Only PNG and JPEG images are allowed",
             )
 
-        conn = get_connection()
-        cursor = conn.cursor()
+        session = get_session()
 
         # Check that the customer exists.
-        cursor.execute(
-            "SELECT id, file FROM customers WHERE id=?",
-            (customer_id,),
-        )
+        customer = session.get(Customer, customer_id)
 
-        row = cursor.fetchone()
-
-        if row is None:
+        if customer is None:
             raise HTTPException(
                 status_code=404,
                 detail="Customer not found",
@@ -198,27 +194,9 @@ async def upload_file(
             output_file.write(content)
 
         # Update the database.
-        cursor.execute(
-            """
-            UPDATE customers
-            SET file=?
-            WHERE id=?
-            """,
-            (file_path, customer_id),
-        )
-
-        conn.commit()
-
-        # Delete the old file only after the database update succeeds.
-        old_file = row[1]
-
-        if old_file and old_file != file_path:
-            if os.path.isfile(old_file):
-                os.remove(old_file)
-
-        return {
-            "message": "File uploaded successfully",
-        }
+        old_file = customer.file
+        customer.file = file_path
+        session.commit()
 
     except HTTPException:
         raise
@@ -226,9 +204,6 @@ async def upload_file(
     except OSError:
         if file_path and os.path.isfile(file_path):
             os.remove(file_path)
-
-        if conn is not None:
-            conn.rollback()
 
         raise HTTPException(
             status_code=500,
@@ -239,8 +214,7 @@ async def upload_file(
         if file_path and os.path.isfile(file_path):
             os.remove(file_path)
 
-        if conn is not None:
-            conn.rollback()
+        logger.exception("Unexpected error while uploading a file")
 
         raise HTTPException(
             status_code=500,
@@ -248,5 +222,17 @@ async def upload_file(
         )
 
     finally:
-        if conn is not None:
-            conn.close()
+        if session is not None:
+            session.close()
+
+    # Delete the old file only after the database update succeeds.
+    # A failure here must not remove the new file.
+    if old_file and old_file != file_path and os.path.isfile(old_file):
+        try:
+            os.remove(old_file)
+        except OSError:
+            logger.exception("Could not delete the old file")
+
+    return {
+        "message": "File uploaded successfully",
+    }

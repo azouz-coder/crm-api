@@ -1,9 +1,10 @@
-import sqlite3
-
 from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
-from app.database import get_connection
+from app.database import get_session
 from app.logger import logger
+from app.models import Customer, Order
 
 
 VALID_ORDER_STATUSES = {
@@ -14,210 +15,104 @@ VALID_ORDER_STATUSES = {
 }
 
 
-def create_order(customer_id: int, order):
-    conn = None
+def _order_to_dict(order: Order) -> dict:
+    return {
+        "id": order.id,
+        "customer_id": order.customer_id,
+        "title": order.title,
+        "description": order.description,
+        "amount": order.amount,
+        "status": order.status,
+        "created_at": order.created_at,
+    }
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
 
-        # Make sure the customer exists.
-        cursor.execute(
-            "SELECT id FROM customers WHERE id=?",
-            (customer_id,),
+def _get_order_or_404(session, order_id: int) -> Order:
+    order = session.get(Order, order_id)
+
+    if order is None:
+        logger.warning("Order id not found: %s", order_id)
+        raise HTTPException(
+            status_code=404,
+            detail="Order not found",
         )
-        if cursor.fetchone() is None:
+
+    return order
+
+
+def create_order(customer_id: int, order):
+    with get_session() as session:
+        # Make sure the customer exists.
+        if session.get(Customer, customer_id) is None:
             logger.warning("Customer id not found: %s", customer_id)
             raise HTTPException(
                 status_code=404,
                 detail="Customer not found",
             )
 
-        cursor.execute(
-            """
-            INSERT INTO orders
-            (customer_id, title, description, amount, status)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                customer_id,
-                order.title,
-                order.description,
-                order.amount,
-                "pending",
-            ),
+        new_order = Order(
+            customer_id=customer_id,
+            title=order.title,
+            description=order.description,
+            amount=order.amount,
+            status="pending",
         )
+        session.add(new_order)
 
-        conn.commit()
+        try:
+            session.commit()
+        except IntegrityError:
+            logger.exception("Database error while creating order")
+            raise HTTPException(
+                status_code=409,
+                detail="Could not create order",
+            )
 
-        order_id = cursor.lastrowid
-
-        logger.info("Order created successfully: %s", order_id)
+        logger.info("Order created successfully: %s", new_order.id)
 
         return {
-            "id": order_id,
+            "id": new_order.id,
             "message": "Order created successfully",
         }
 
-    except HTTPException:
-        raise
-
-    except sqlite3.IntegrityError:
-        if conn is not None:
-            conn.rollback()
-
-        logger.exception("Database error while creating order")
-        raise HTTPException(
-            status_code=409,
-            detail="Could not create order",
-        )
-
-    finally:
-        if conn is not None:
-            conn.close()
-
 
 def crud_get_orders():
-    conn = None
+    with get_session() as session:
+        orders = session.scalars(
+            select(Order).order_by(Order.id.desc())
+        ).all()
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            SELECT
-                id,
-                customer_id,
-                title,
-                description,
-                amount,
-                status,
-                created_at
-            FROM orders
-            ORDER BY id DESC
-            """
-        )
-
-        rows = cursor.fetchall()
-
-        return [
-            {
-                "id": row[0],
-                "customer_id": row[1],
-                "title": row[2],
-                "description": row[3],
-                "amount": row[4],
-                "status": row[5],
-                "created_at": row[6],
-            }
-            for row in rows
-        ]
-
-    finally:
-        if conn is not None:
-            conn.close()
+        return [_order_to_dict(order) for order in orders]
 
 
 def crud_get_order(order_id: int):
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            SELECT
-                id,
-                customer_id,
-                title,
-                description,
-                amount,
-                status,
-                created_at
-            FROM orders
-            WHERE id=?
-            """,
-            (order_id,),
-        )
-
-        row = cursor.fetchone()
-
-        if row is None:
-            logger.warning("Order id not found: %s", order_id)
-            raise HTTPException(
-                status_code=404,
-                detail="Order not found",
-            )
-
-        return {
-            "id": row[0],
-            "customer_id": row[1],
-            "title": row[2],
-            "description": row[3],
-            "amount": row[4],
-            "status": row[5],
-            "created_at": row[6],
-        }
-
-    finally:
-        if conn is not None:
-            conn.close()
+    with get_session() as session:
+        return _order_to_dict(_get_order_or_404(session, order_id))
 
 
 def crud_update_order(order_id: int, order):
-    conn = None
+    with get_session() as session:
+        db_order = _get_order_or_404(session, order_id)
+        changes = order.model_dump(exclude_none=True)
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        # Make sure the order exists first.
-        cursor.execute(
-            "SELECT id FROM orders WHERE id=?",
-            (order_id,),
-        )
-
-        if cursor.fetchone() is None:
-            logger.warning("Order id not found: %s", order_id)
-            raise HTTPException(
-                status_code=404,
-                detail="Order not found",
-            )
-
-        values = []
-        params = []
-
-        if order.title is not None:
-            values.append("title=?")
-            params.append(order.title)
-
-        if order.description is not None:
-            values.append("description=?")
-            params.append(order.description)
-
-        if order.amount is not None:
-            values.append("amount=?")
-            params.append(order.amount)
-
-        if not values:
+        if not changes:
             logger.warning("No order fields provided for update")
             raise HTTPException(
                 status_code=400,
                 detail="No fields to update",
             )
 
-        params.append(order_id)
+        for field, value in changes.items():
+            setattr(db_order, field, value)
 
-        query = f"""
-            UPDATE orders
-            SET {", ".join(values)}
-            WHERE id=?
-        """
-
-        cursor.execute(query, params)
-        conn.commit()
+        try:
+            session.commit()
+        except IntegrityError:
+            logger.exception("Database error while updating order")
+            raise HTTPException(
+                status_code=409,
+                detail="Could not update order",
+            )
 
         logger.info("Order updated successfully: %s", order_id)
 
@@ -225,100 +120,39 @@ def crud_update_order(order_id: int, order):
             "message": "Order updated successfully",
         }
 
-    except HTTPException:
-        raise
-
-    except sqlite3.IntegrityError:
-        if conn is not None:
-            conn.rollback()
-
-        logger.exception("Database error while updating order")
-        raise HTTPException(
-            status_code=409,
-            detail="Could not update order",
-        )
-
-    finally:
-        if conn is not None:
-            conn.close()
-
 
 def crud_update_order_status(order_id: int, status: str):
-    conn = None
-
-    try:
-        if status not in VALID_ORDER_STATUSES:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid order status",
-            )
-
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            UPDATE orders
-            SET status=?
-            WHERE id=?
-            """,
-            (status, order_id),
+    if status not in VALID_ORDER_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid order status",
         )
 
-        if cursor.rowcount == 0:
-            logger.warning("Order id not found: %s", order_id)
-            raise HTTPException(
-                status_code=404,
-                detail="Order not found",
-            )
+    with get_session() as session:
+        _get_order_or_404(session, order_id).status = status
+        session.commit()
 
-        conn.commit()
+    logger.info(
+        "Order status updated successfully: %s -> %s",
+        order_id,
+        status,
+    )
 
-        logger.info(
-            "Order status updated successfully: %s -> %s",
-            order_id,
-            status,
-        )
-
-        return {
-            "message": "Order status updated successfully",
-        }
-
-    finally:
-        if conn is not None:
-            conn.close()
+    return {
+        "message": "Order status updated successfully",
+    }
 
 
 def crud_delete_order(order_id: int):
-    conn = None
+    with get_session() as session:
+        session.delete(_get_order_or_404(session, order_id))
+        session.commit()
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
+    logger.info("Order deleted successfully: %s", order_id)
 
-        cursor.execute(
-            "DELETE FROM orders WHERE id=?",
-            (order_id,),
-        )
-
-        if cursor.rowcount == 0:
-            logger.warning("Order id not found: %s", order_id)
-            raise HTTPException(
-                status_code=404,
-                detail="Order not found",
-            )
-
-        conn.commit()
-
-        logger.info("Order deleted successfully: %s", order_id)
-
-        return {
-            "message": "Order deleted successfully",
-        }
-
-    finally:
-        if conn is not None:
-            conn.close()
+    return {
+        "message": "Order deleted successfully",
+    }
 
 
 def crud_search_order(
@@ -327,67 +161,23 @@ def crud_search_order(
     limit: int = 5,
     offset: int = 0,
 ):
-    conn = None
+    query = select(Order)
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
+    if title:
+        query = query.where(Order.title.like(f"%{title}%"))
 
-        conditions = []
-        params = []
+    if status:
+        if status not in VALID_ORDER_STATUSES:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid order status",
+            )
 
-        if title:
-            conditions.append("title LIKE ?")
-            params.append(f"%{title}%")
+        query = query.where(Order.status == status)
 
-        if status:
-            if status not in VALID_ORDER_STATUSES:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Invalid order status",
-                )
+    query = query.order_by(Order.id.desc()).limit(limit).offset(offset)
 
-            conditions.append("status=?")
-            params.append(status)
+    with get_session() as session:
+        orders = session.scalars(query).all()
 
-        where_clause = ""
-
-        if conditions:
-            where_clause = " WHERE " + " AND ".join(conditions)
-
-        query = f"""
-            SELECT
-                id,
-                customer_id,
-                title,
-                description,
-                amount,
-                status,
-                created_at
-            FROM orders
-            {where_clause}
-            ORDER BY id DESC
-            LIMIT ? OFFSET ?
-        """
-
-        params.extend([limit, offset])
-
-        cursor.execute(query, params)
-        rows = cursor.fetchall()
-
-        return [
-            {
-                "id": row[0],
-                "customer_id": row[1],
-                "title": row[2],
-                "description": row[3],
-                "amount": row[4],
-                "status": row[5],
-                "created_at": row[6],
-            }
-            for row in rows
-        ]
-
-    finally:
-        if conn is not None:
-            conn.close()
+        return [_order_to_dict(order) for order in orders]

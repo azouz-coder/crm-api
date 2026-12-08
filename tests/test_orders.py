@@ -1,6 +1,7 @@
 import os
 
 import pytest
+from db_helpers import get_connection
 from fastapi.testclient import TestClient
 
 import app.database as database
@@ -37,7 +38,7 @@ def create_test_user(
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -76,7 +77,7 @@ def create_test_customer():
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -107,7 +108,7 @@ def create_test_order(customer_id):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -184,7 +185,7 @@ def test_create_order(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -281,7 +282,7 @@ def test_update_order(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -356,7 +357,7 @@ def test_update_order_status_by_support(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -411,7 +412,7 @@ def test_delete_order(client):
     conn = None
 
     try:
-        conn = database.get_connection()
+        conn = get_connection()
         cursor = conn.cursor()
 
         cursor.execute(
