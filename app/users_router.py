@@ -1,6 +1,9 @@
 from fastapi import APIRouter, BackgroundTasks, Depends
 from fastapi.responses import HTMLResponse
 from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy.orm import Session
+
+from app.database import get_db
 
 from app.crud_users import (
     create_user,
@@ -29,7 +32,7 @@ from app.schema import (
     UpdateUser,
 )
 from app.send_email import (
-    send_password_reset,
+    send_password_reset_email,
     send_verification_email,
 )
 from app.security_password import auth2_scheme
@@ -54,10 +57,11 @@ def create_users(
     current_user=Depends(
         require_admin(["admin"])
     ),
+    db: Session = Depends(get_db),
 ):
-    user_id = create_user(user)
+    user_id = create_user(user, db)
 
-    token = verification_email(user_id)
+    token = verification_email(user_id, db)
 
     email_sent = send_verification_email(
         user.email,
@@ -78,20 +82,24 @@ def create_users(
 
 
 @router.get("/verify/{token}")
-def verify_email(token: str):
-    return get_verification(token)
+def verify_email(
+    token: str,
+    db: Session = Depends(get_db),
+):
+    return get_verification(token, db)
 
 
 @router.post("/forgot_password")
 def forgot_passwords(
     email: str,
     background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
 ):
-    token = forgot_password(email)
+    token = forgot_password(email, db)
 
     if token is not None:
         background_tasks.add_task(
-            send_password_reset,
+            send_password_reset_email,
             email,
             token,
         )
@@ -146,8 +154,9 @@ def reset_password_page():
 @router.post("/reset_password")
 def reset_passwords(
     reset: ResetPassword,
+    db: Session = Depends(get_db),
 ):
-    return password_reset(reset)
+    return password_reset(reset, db)
 
 
 @router.post(
@@ -156,8 +165,9 @@ def reset_passwords(
 )
 def user_login(
     data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
 ):
-    return login(data)
+    return login(data, db)
 
 
 @router.get(
@@ -166,8 +176,9 @@ def user_login(
 )
 def get_me(
     token: str = Depends(auth2_scheme),
+    db: Session = Depends(get_db),
 ):
-    return get_me_user(token)
+    return get_me_user(token, db)
 
 
 @router.post(
@@ -176,20 +187,23 @@ def get_me(
 )
 def refresh_token(
     data: RefreshRequest,
+    db: Session = Depends(get_db),
 ):
-    row = verify_refresh_token(data.refresh_token)
+    row = verify_refresh_token(data.refresh_token, db)
+    user_id = row.user_id
 
     # Revoke first, so the same token cannot be used twice.
-    revoked_token(data.refresh_token)
+    revoked_token(data.refresh_token, db)
 
     new_access = create_access_token(
         data={
-            "sub": str(row.user_id),
+            "sub": str(user_id),
         }
     )
 
     new_refresh = create_refresh_token(
-        row.user_id
+        user_id,
+        db,
     )[0]
 
     return {
@@ -207,8 +221,9 @@ def read_users(
     current_user=Depends(
         require_admin(["admin"])
     ),
+    db: Session = Depends(get_db),
 ):
-    return crud_get_users()
+    return crud_get_users(db)
 
 
 @router.post("/{user_id}/resend_verification")
@@ -217,9 +232,10 @@ def resend_verification(
     current_user=Depends(
         require_admin(["admin"])
     ),
+    db: Session = Depends(get_db),
 ):
-    user = crud_get_user_id(user_id)
-    token = verification_email(user_id)
+    user = crud_get_user_id(user_id, db)
+    token = verification_email(user_id, db)
 
     if not send_verification_email(user["email"], token):
         return {
@@ -240,8 +256,9 @@ def read_user(
     current_user=Depends(
         require_admin(["admin"])
     ),
+    db: Session = Depends(get_db),
 ):
-    return crud_get_user_id(user_id)
+    return crud_get_user_id(user_id, db)
 
 
 @router.put(
@@ -253,10 +270,12 @@ def updated_user(
     current_user=Depends(
         require_admin(["admin"])
     ),
+    db: Session = Depends(get_db),
 ):
     return crud_update_user_with_id(
         user_id,
         user,
+        db,
     )
 
 
@@ -269,10 +288,12 @@ def update_role(
     current_user=Depends(
         require_admin(["admin"])
     ),
+    db: Session = Depends(get_db),
 ):
     return crud_update_role(
         user_id,
         role,
+        db,
     )
 
 
@@ -284,7 +305,9 @@ def deleted_user(
     current_user=Depends(
         require_admin(["admin"])
     ),
+    db: Session = Depends(get_db),
 ):
     return crud_delete_user_with_id(
-        user_id
+        user_id,
+        db,
     )

@@ -1,6 +1,6 @@
 # CRM API
 
-A RESTful CRM API built with FastAPI, SQLAlchemy and SQLite.
+A RESTful CRM API built with FastAPI, SQLAlchemy and PostgreSQL.
 
 This project provides user authentication and role-based authorization, customer and order management, email verification, password reset, refresh tokens, file uploads, search, filtering, pagination, logging, and automated tests.
 
@@ -17,7 +17,8 @@ This project provides user authentication and role-based authorization, customer
 - Search and filtering
 - Pagination
 - Customer file uploads
-- SQLite database
+- PostgreSQL database (SQLAlchemy ORM + Alembic migrations)
+- Docker and docker compose
 - Application logging
 - Automated tests with pytest
 
@@ -52,8 +53,11 @@ The API has three roles:
 
 - Python
 - FastAPI
-- SQLite
+- PostgreSQL
 - SQLAlchemy
+- Alembic
+- Docker
+- Resend (email)
 - Pydantic
 - JWT
 - Passlib
@@ -85,6 +89,7 @@ crm-api/
 │   └── users_router.py
 │
 ├── tests/
+│   ├── conftest.py
 │   ├── test_authentication_authorization.py
 │   ├── test_customers.py
 │   ├── test_email_verification.py
@@ -108,21 +113,17 @@ Activate it on Windows:
 Install the dependencies:
 pip install -r requirements.txt
 Environment Variables
-Create a .env file in the project root.
-Use .env.example as a template:
-SECRET_KEY=your-secret-key-here
-
-SMTP_HOST=smtp.example.com
-SMTP_PORT=587
-EMAIL=your-email@example.com
-EMAIL_PASSWORD=your-email-password
-
-RESET_PASSWORD_URL=http://localhost:8000/users/reset_password
-VERIFY_EMAIL_URL=http://localhost:8000/users/verify
+Copy `.env.example` to `.env` and fill in the values:
+SECRET_KEY, DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, RESEND_API_KEY, EMAIL_FROM, BASE_URL
 Never commit your real .env file or credentials to GitHub.
+Database and migrations
+Start PostgreSQL (for example with docker compose: `docker compose up -d db`), then create the tables with Alembic:
+alembic upgrade head
 Running the API
 Start the development server:
 uvicorn app.main:app --reload
+Or run everything with Docker:
+docker compose up --build
 The API will be available at:
 http://127.0.0.1:8000
 Interactive API documentation:
@@ -130,6 +131,7 @@ http://127.0.0.1:8000/docs
 Testing
 Run the complete test suite:
 python -m pytest -v
+The tests use SQLAlchemy with a temporary database file, so no PostgreSQL server is needed. To run them on PostgreSQL instead, create an empty database whose name contains "test" and set TEST_DATABASE_URL.
 The test suite covers:
 Authentication
 Authorization
@@ -143,9 +145,8 @@ Orders
 File uploads
 Role permissions
 Database
-The application uses SQLite through SQLAlchemy.
-The database is created locally when the application initializes.
-Database files are excluded from Git using .gitignore.
+The application uses PostgreSQL through SQLAlchemy (`app/database.py` provides `engine`, `SessionLocal` and the `get_db` dependency).
+Tables are created and changed only with Alembic migrations.
 Security
 The project includes:
 Password hashing with bcrypt
@@ -164,5 +165,4 @@ When the application is running, FastAPI automatically provides interactive API 
 http://127.0.0.1:8000/docs
 Project Status
 This project was built as a backend practice and portfolio project to apply authentication, authorization, database operations, API design, testing, and security concepts using FastAPI.
-The current version uses SQLite.
-Future projects/phases will cover technologies such as PostgreSQL, Alembic, Docker, deployment, and external automation integrations.
+The project uses PostgreSQL, Alembic and Docker. Future phases will cover deployment and external automation integrations.

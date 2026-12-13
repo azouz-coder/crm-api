@@ -2,7 +2,6 @@ import os
 
 from fastapi import FastAPI
 
-from app.database import init_db
 from app.customers_router import router as customers_router
 from app.orders_router import router as orders_router
 from app.users_router import router as users_router
@@ -17,7 +16,7 @@ def create_app() -> FastAPI:
         version="1.0.0",
     )
 
-    init_db()
+    # The tables are created by Alembic: alembic upgrade head
 
     os.makedirs(UPLOADS_DIR, exist_ok=True)
 

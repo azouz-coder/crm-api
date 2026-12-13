@@ -1,5 +1,7 @@
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
 
+from app.database import get_db
 from app.crud_orders import (
     create_order,
     crud_delete_order,
@@ -31,8 +33,10 @@ def search_orders(
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
     ),
+    db: Session = Depends(get_db),
 ):
     return crud_search_order(
+        db=db,
         title=title,
         status=status,
         limit=limit,
@@ -47,10 +51,12 @@ def create_orders(
     current_user=Depends(
         require_admin(["admin", "sales"])
     ),
+    db: Session = Depends(get_db),
 ):
     return create_order(
         customer_id=customer_id,
         order=order,
+        db=db,
     )
 
 
@@ -62,8 +68,9 @@ def read_orders(
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
     ),
+    db: Session = Depends(get_db),
 ):
-    return crud_get_orders()
+    return crud_get_orders(db)
 
 
 @router.get(
@@ -75,8 +82,9 @@ def read_order(
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
     ),
+    db: Session = Depends(get_db),
 ):
-    return crud_get_order(order_id)
+    return crud_get_order(order_id, db)
 
 
 @router.put("/{order_id}")
@@ -86,10 +94,12 @@ def update_order(
     current_user=Depends(
         require_admin(["admin", "sales"])
     ),
+    db: Session = Depends(get_db),
 ):
     return crud_update_order(
         order_id=order_id,
         order=order,
+        db=db,
     )
 
 
@@ -100,10 +110,12 @@ def update_order_status(
     current_user=Depends(
         require_admin(["admin", "support"])
     ),
+    db: Session = Depends(get_db),
 ):
     return crud_update_order_status(
         order_id=order_id,
         status=status,
+        db=db,
     )
 
 
@@ -113,5 +125,6 @@ def delete_order(
     current_user=Depends(
         require_admin(["admin"])
     ),
+    db: Session = Depends(get_db),
 ):
-    return crud_delete_order(order_id)
+    return crud_delete_order(order_id, db)

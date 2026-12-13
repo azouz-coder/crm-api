@@ -4,8 +4,8 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
-from app.database import get_session
 from app.logger import logger
 from app.models import Customer
 
@@ -22,8 +22,8 @@ def _customer_to_dict(customer: Customer) -> dict:
     }
 
 
-def _get_customer_or_404(session, customer_id: int) -> Customer:
-    customer = session.get(Customer, customer_id)
+def _get_customer_or_404(db: Session, customer_id: int) -> Customer:
+    customer = db.get(Customer, customer_id)
 
     if customer is None:
         logger.warning("Customer id not found")
@@ -35,109 +35,112 @@ def _get_customer_or_404(session, customer_id: int) -> Customer:
     return customer
 
 
-def create_customer(customer):
-    with get_session() as session:
-        existing = session.scalar(
-            select(Customer.id).where(Customer.email == customer.email)
+def create_customer(customer, db: Session):
+    existing = db.scalar(
+        select(Customer.id).where(Customer.email == customer.email)
+    )
+
+    if existing is not None:
+        logger.warning("Customer email already exists")
+        raise HTTPException(
+            status_code=409,
+            detail="Customer already exists"
         )
 
-        if existing is not None:
+    db.add(
+        Customer(
+            name=customer.name,
+            email=customer.email,
+            phone=customer.phone,
+            company=customer.company,
+            status="active",
+        )
+    )
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        logger.warning("Customer creation violated a database constraint")
+        raise HTTPException(
+            status_code=409,
+            detail="Customer already exists"
+        )
+
+    logger.info("Customer created successfully")
+
+
+def get_customers(db: Session):
+    customers = db.scalars(select(Customer)).all()
+
+    return [_customer_to_dict(customer) for customer in customers]
+
+
+def get_customer_by_id(customer_id: int, db: Session):
+    return _customer_to_dict(_get_customer_or_404(db, customer_id))
+
+
+def update_customer(customer_id: int, customer, db: Session):
+    db_customer = _get_customer_or_404(db, customer_id)
+
+    if customer.email is not None:
+        other = db.scalar(
+            select(Customer.id).where(
+                Customer.email == customer.email,
+                Customer.id != customer_id,
+            )
+        )
+
+        if other is not None:
             logger.warning("Customer email already exists")
             raise HTTPException(
                 status_code=409,
-                detail="Customer already exists"
+                detail="Customer email already exists"
             )
 
-        session.add(
-            Customer(
-                name=customer.name,
-                email=customer.email,
-                phone=customer.phone,
-                company=customer.company,
-                status="active",
-            )
+    changes = customer.model_dump(exclude_none=True)
+
+    if not changes:
+        logger.warning("No customer fields provided for update")
+        raise HTTPException(
+            status_code=400,
+            detail="No fields to update"
         )
 
-        try:
-            session.commit()
-        except IntegrityError:
-            logger.warning("Customer creation violated a database constraint")
-            raise HTTPException(
-                status_code=409,
-                detail="Customer already exists"
-            )
+    for field, value in changes.items():
+        setattr(db_customer, field, value)
 
-        logger.info("Customer created successfully")
-
-
-def get_customers():
-    with get_session() as session:
-        customers = session.scalars(select(Customer)).all()
-
-        return [_customer_to_dict(customer) for customer in customers]
-
-
-def get_customer_by_id(customer_id: int):
-    with get_session() as session:
-        return _customer_to_dict(
-            _get_customer_or_404(session, customer_id)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        logger.warning("Customer update violated a database constraint")
+        raise HTTPException(
+            status_code=409,
+            detail="Customer update conflicts with existing data"
         )
 
+    logger.info("Customer updated successfully")
 
-def update_customer(customer_id: int, customer):
-    with get_session() as session:
-        db_customer = _get_customer_or_404(session, customer_id)
-
-        if customer.email is not None:
-            other = session.scalar(
-                select(Customer.id).where(
-                    Customer.email == customer.email,
-                    Customer.id != customer_id,
-                )
-            )
-
-            if other is not None:
-                logger.warning("Customer email already exists")
-                raise HTTPException(
-                    status_code=409,
-                    detail="Customer email already exists"
-                )
-
-        changes = customer.model_dump(exclude_none=True)
-
-        if not changes:
-            logger.warning("No customer fields provided for update")
-            raise HTTPException(
-                status_code=400,
-                detail="No fields to update"
-            )
-
-        for field, value in changes.items():
-            setattr(db_customer, field, value)
-
-        try:
-            session.commit()
-        except IntegrityError:
-            logger.warning("Customer update violated a database constraint")
-            raise HTTPException(
-                status_code=409,
-                detail="Customer update conflicts with existing data"
-            )
-
-        logger.info("Customer updated successfully")
-
-        return {
-            "message": "Customer updated successfully"
-        }
+    return {
+        "message": "Customer updated successfully"
+    }
 
 
-def delete_customer(customer_id: int):
-    with get_session() as session:
-        customer = _get_customer_or_404(session, customer_id)
-        file_path = customer.file
+def delete_customer(customer_id: int, db: Session):
+    customer = _get_customer_or_404(db, customer_id)
+    file_path = customer.file
 
-        session.delete(customer)
-        session.commit()
+    try:
+        db.delete(customer)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Could not delete customer")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not delete customer"
+        )
 
     # Remove the uploaded file only after the database delete succeeds.
     if file_path and os.path.isfile(file_path):
@@ -154,6 +157,7 @@ def delete_customer(customer_id: int):
 
 
 def crud_search_costomer(
+    db: Session,
     name: str = None,
     email: str = None,
     status: str = None,
@@ -173,15 +177,13 @@ def crud_search_costomer(
 
     query = query.order_by(Customer.id.desc()).limit(limit).offset(offset)
 
-    with get_session() as session:
-        customers = session.scalars(query).all()
+    customers = db.scalars(query).all()
 
-        return [_customer_to_dict(customer) for customer in customers]
+    return [_customer_to_dict(customer) for customer in customers]
 
 
-def crud_get_file(customer_id: int):
-    with get_session() as session:
-        path = _get_customer_or_404(session, customer_id).file
+def crud_get_file(customer_id: int, db: Session):
+    path = _get_customer_or_404(db, customer_id).file
 
     if path is None:
         logger.warning("Customer file not found")

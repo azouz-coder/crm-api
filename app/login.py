@@ -1,20 +1,19 @@
-from fastapi import Depends, HTTPException
+from fastapi import HTTPException
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from app.database import get_session
 from app.logger import logger
 from app.models import User
 from app.security_password import verify_password
 from app.tokens import create_access_token, create_refresh_token
 
 
-def login(data: OAuth2PasswordRequestForm = Depends()):
+def login(data: OAuth2PasswordRequestForm, db: Session):
     try:
-        with get_session() as session:
-            user = session.scalar(
-                select(User).where(User.email == data.username)
-            )
+        user = db.scalar(
+            select(User).where(User.email == data.username)
+        )
 
         if user is None:
             logger.warning(
@@ -55,15 +54,17 @@ def login(data: OAuth2PasswordRequestForm = Depends()):
                 detail="Please verify your email",
             )
 
+        user_id = user.id
+
         access_token = create_access_token(
-            data={"sub": str(user.id)}
+            data={"sub": str(user_id)}
         )
 
-        refresh_token = create_refresh_token(user.id)[0]
+        refresh_token = create_refresh_token(user_id, db)[0]
 
         logger.info(
             "User logged in successfully: %s",
-            user.id,
+            user_id,
         )
 
         return {
@@ -76,6 +77,7 @@ def login(data: OAuth2PasswordRequestForm = Depends()):
         raise
 
     except Exception:
+        db.rollback()
         logger.exception(
             "Unexpected error during login"
         )

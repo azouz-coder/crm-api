@@ -1,8 +1,8 @@
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
-from app.database import get_session
 from app.logger import logger
 from app.models import Customer, Order
 
@@ -27,8 +27,8 @@ def _order_to_dict(order: Order) -> dict:
     }
 
 
-def _get_order_or_404(session, order_id: int) -> Order:
-    order = session.get(Order, order_id)
+def _get_order_or_404(db: Session, order_id: int) -> Order:
+    order = db.get(Order, order_id)
 
     if order is None:
         logger.warning("Order id not found: %s", order_id)
@@ -40,97 +40,94 @@ def _get_order_or_404(session, order_id: int) -> Order:
     return order
 
 
-def create_order(customer_id: int, order):
-    with get_session() as session:
-        # Make sure the customer exists.
-        if session.get(Customer, customer_id) is None:
-            logger.warning("Customer id not found: %s", customer_id)
-            raise HTTPException(
-                status_code=404,
-                detail="Customer not found",
-            )
-
-        new_order = Order(
-            customer_id=customer_id,
-            title=order.title,
-            description=order.description,
-            amount=order.amount,
-            status="pending",
+def create_order(customer_id: int, order, db: Session):
+    # Make sure the customer exists.
+    if db.get(Customer, customer_id) is None:
+        logger.warning("Customer id not found: %s", customer_id)
+        raise HTTPException(
+            status_code=404,
+            detail="Customer not found",
         )
-        session.add(new_order)
 
-        try:
-            session.commit()
-        except IntegrityError:
-            logger.exception("Database error while creating order")
-            raise HTTPException(
-                status_code=409,
-                detail="Could not create order",
-            )
+    new_order = Order(
+        customer_id=customer_id,
+        title=order.title,
+        description=order.description,
+        amount=order.amount,
+        status="pending",
+    )
+    db.add(new_order)
 
-        logger.info("Order created successfully: %s", new_order.id)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        logger.exception("Database error while creating order")
+        raise HTTPException(
+            status_code=409,
+            detail="Could not create order",
+        )
 
-        return {
-            "id": new_order.id,
-            "message": "Order created successfully",
-        }
+    logger.info("Order created successfully: %s", new_order.id)
 
-
-def crud_get_orders():
-    with get_session() as session:
-        orders = session.scalars(
-            select(Order).order_by(Order.id.desc())
-        ).all()
-
-        return [_order_to_dict(order) for order in orders]
-
-
-def crud_get_order(order_id: int):
-    with get_session() as session:
-        return _order_to_dict(_get_order_or_404(session, order_id))
+    return {
+        "id": new_order.id,
+        "message": "Order created successfully",
+    }
 
 
-def crud_update_order(order_id: int, order):
-    with get_session() as session:
-        db_order = _get_order_or_404(session, order_id)
-        changes = order.model_dump(exclude_none=True)
+def crud_get_orders(db: Session):
+    orders = db.scalars(
+        select(Order).order_by(Order.id.desc())
+    ).all()
 
-        if not changes:
-            logger.warning("No order fields provided for update")
-            raise HTTPException(
-                status_code=400,
-                detail="No fields to update",
-            )
-
-        for field, value in changes.items():
-            setattr(db_order, field, value)
-
-        try:
-            session.commit()
-        except IntegrityError:
-            logger.exception("Database error while updating order")
-            raise HTTPException(
-                status_code=409,
-                detail="Could not update order",
-            )
-
-        logger.info("Order updated successfully: %s", order_id)
-
-        return {
-            "message": "Order updated successfully",
-        }
+    return [_order_to_dict(order) for order in orders]
 
 
-def crud_update_order_status(order_id: int, status: str):
+def crud_get_order(order_id: int, db: Session):
+    return _order_to_dict(_get_order_or_404(db, order_id))
+
+
+def crud_update_order(order_id: int, order, db: Session):
+    db_order = _get_order_or_404(db, order_id)
+    changes = order.model_dump(exclude_none=True)
+
+    if not changes:
+        logger.warning("No order fields provided for update")
+        raise HTTPException(
+            status_code=400,
+            detail="No fields to update",
+        )
+
+    for field, value in changes.items():
+        setattr(db_order, field, value)
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        logger.exception("Database error while updating order")
+        raise HTTPException(
+            status_code=409,
+            detail="Could not update order",
+        )
+
+    logger.info("Order updated successfully: %s", order_id)
+
+    return {
+        "message": "Order updated successfully",
+    }
+
+
+def crud_update_order_status(order_id: int, status: str, db: Session):
     if status not in VALID_ORDER_STATUSES:
         raise HTTPException(
             status_code=400,
             detail="Invalid order status",
         )
 
-    with get_session() as session:
-        _get_order_or_404(session, order_id).status = status
-        session.commit()
+    _get_order_or_404(db, order_id).status = status
+    db.commit()
 
     logger.info(
         "Order status updated successfully: %s -> %s",
@@ -143,10 +140,9 @@ def crud_update_order_status(order_id: int, status: str):
     }
 
 
-def crud_delete_order(order_id: int):
-    with get_session() as session:
-        session.delete(_get_order_or_404(session, order_id))
-        session.commit()
+def crud_delete_order(order_id: int, db: Session):
+    db.delete(_get_order_or_404(db, order_id))
+    db.commit()
 
     logger.info("Order deleted successfully: %s", order_id)
 
@@ -156,6 +152,7 @@ def crud_delete_order(order_id: int):
 
 
 def crud_search_order(
+    db: Session,
     title: str = None,
     status: str = None,
     limit: int = 5,
@@ -177,7 +174,6 @@ def crud_search_order(
 
     query = query.order_by(Order.id.desc()).limit(limit).offset(offset)
 
-    with get_session() as session:
-        orders = session.scalars(query).all()
+    orders = db.scalars(query).all()
 
-        return [_order_to_dict(order) for order in orders]
+    return [_order_to_dict(order) for order in orders]

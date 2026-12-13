@@ -32,8 +32,7 @@ def upgrade() -> None:
     sa.Column('file', sa.Text(), nullable=True),
     sa.CheckConstraint("status IN ('lead', 'active', 'inactive')"),
     sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('email'),
-    sqlite_autoincrement=True
+    sa.UniqueConstraint('email')
     )
     op.create_table('users',
     sa.Column('id', sa.Integer(), nullable=False),
@@ -48,8 +47,7 @@ def upgrade() -> None:
     sa.CheckConstraint('is_active IN (0, 1)'),
     sa.CheckConstraint('is_verified IN (0, 1)'),
     sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('email'),
-    sqlite_autoincrement=True
+    sa.UniqueConstraint('email')
     )
     op.create_table('email_verifications',
     sa.Column('id', sa.Integer(), nullable=False),
@@ -60,8 +58,7 @@ def upgrade() -> None:
     sa.CheckConstraint('used IN (0, 1)'),
     sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('token_hash'),
-    sqlite_autoincrement=True
+    sa.UniqueConstraint('token_hash')
     )
     op.create_table('orders',
     sa.Column('id', sa.Integer(), nullable=False),
@@ -75,8 +72,7 @@ def upgrade() -> None:
     sa.CheckConstraint("status IN ('pending', 'processing', 'completed', 'cancelled')"),
     sa.CheckConstraint('amount >= 0'),
     sa.ForeignKeyConstraint(['customer_id'], ['customers.id'], ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('id'),
-    sqlite_autoincrement=True
+    sa.PrimaryKeyConstraint('id')
     )
     op.create_table('password_resets',
     sa.Column('id', sa.Integer(), nullable=False),
@@ -87,8 +83,7 @@ def upgrade() -> None:
     sa.CheckConstraint('used IN (0, 1)'),
     sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('token_hash'),
-    sqlite_autoincrement=True
+    sa.UniqueConstraint('token_hash')
     )
     op.create_table('refresh_tokens',
     sa.Column('id', sa.Integer(), nullable=False),
@@ -102,8 +97,7 @@ def upgrade() -> None:
     sa.CheckConstraint('revoked IN (0, 1)'),
     sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('hash_refresh'),
-    sqlite_autoincrement=True
+    sa.UniqueConstraint('hash_refresh')
     )
     # ### end Alembic commands ###
 

@@ -2,10 +2,6 @@ from sqlalchemy import CheckConstraint, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
-# The tables below match the original SQLite schema,
-# so an existing crm_system.db keeps working.
-
-
 class Base(DeclarativeBase):
     pass
 
@@ -16,7 +12,6 @@ class User(Base):
         CheckConstraint("role IN ('admin', 'sales', 'support')"),
         CheckConstraint("is_active IN (0, 1)"),
         CheckConstraint("is_verified IN (0, 1)"),
-        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -35,7 +30,6 @@ class Customer(Base):
     __tablename__ = "customers"
     __table_args__ = (
         CheckConstraint("status IN ('lead', 'active', 'inactive')"),
-        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -57,7 +51,6 @@ class Order(Base):
         CheckConstraint(
             "status IN ('pending', 'processing', 'completed', 'cancelled')"
         ),
-        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -79,7 +72,6 @@ class RefreshToken(Base):
     __table_args__ = (
         CheckConstraint("token_type = 'refresh'"),
         CheckConstraint("revoked IN (0, 1)"),
-        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -98,7 +90,6 @@ class EmailVerification(Base):
     __tablename__ = "email_verifications"
     __table_args__ = (
         CheckConstraint("used IN (0, 1)"),
-        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -114,7 +105,6 @@ class PasswordReset(Base):
     __tablename__ = "password_resets"
     __table_args__ = (
         CheckConstraint("used IN (0, 1)"),
-        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

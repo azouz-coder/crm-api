@@ -2,6 +2,7 @@ import os
 import uuid
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from sqlalchemy.orm import Session
 
 from app.crud_customers import (
     create_customer,
@@ -14,7 +15,7 @@ from app.crud_customers import (
 )
 from app.schema import CreateCustomer, UpdateCustomer
 from app.tokens import require_admin
-from app.database import get_session
+from app.database import get_db
 from app.logger import logger
 from app.models import Customer
 
@@ -43,8 +44,10 @@ def search_customers(
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
     ),
+    db: Session = Depends(get_db),
 ):
     return crud_search_costomer(
+        db=db,
         name=name,
         email=email,
         status=status,
@@ -59,8 +62,9 @@ def get_file(
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
     ),
+    db: Session = Depends(get_db),
 ):
-    return crud_get_file(customer_id)
+    return crud_get_file(customer_id, db)
 
 
 @router.post("/")
@@ -69,8 +73,9 @@ def create_customers(
     current_user=Depends(
         require_admin(["admin", "sales"])
     ),
+    db: Session = Depends(get_db),
 ):
-    create_customer(customer)
+    create_customer(customer, db)
 
     return {
         "message": "Customer created successfully",
@@ -82,8 +87,9 @@ def get_all_customers(
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
     ),
+    db: Session = Depends(get_db),
 ):
-    return get_customers()
+    return get_customers(db)
 
 
 @router.get("/{customer_id}")
@@ -92,8 +98,9 @@ def get_customer(
     current_user=Depends(
         require_admin(["admin", "sales", "support"])
     ),
+    db: Session = Depends(get_db),
 ):
-    return get_customer_by_id(customer_id)
+    return get_customer_by_id(customer_id, db)
 
 
 @router.patch("/{customer_id}")
@@ -103,8 +110,9 @@ def update_customer_by_id(
     current_user=Depends(
         require_admin(["admin", "sales"])
     ),
+    db: Session = Depends(get_db),
 ):
-    return update_customer(customer_id, customer)
+    return update_customer(customer_id, customer, db)
 
 
 @router.delete("/{customer_id}")
@@ -113,8 +121,9 @@ def delete_customer_by_id(
     current_user=Depends(
         require_admin(["admin"])
     ),
+    db: Session = Depends(get_db),
 ):
-    return delete_customer(customer_id)
+    return delete_customer(customer_id, db)
 
 
 @router.post("/{customer_id}/file")
@@ -124,9 +133,10 @@ async def upload_file(
     current_user=Depends(
         require_admin(["admin", "sales"])
     ),
+    db: Session = Depends(get_db),
 ):
-    session = None
     file_path = None
+    old_file = None
 
     try:
         # Validate MIME type.
@@ -136,10 +146,8 @@ async def upload_file(
                 detail="Only PNG and JPEG images are allowed",
             )
 
-        session = get_session()
-
         # Check that the customer exists.
-        customer = session.get(Customer, customer_id)
+        customer = db.get(Customer, customer_id)
 
         if customer is None:
             raise HTTPException(
@@ -196,12 +204,14 @@ async def upload_file(
         # Update the database.
         old_file = customer.file
         customer.file = file_path
-        session.commit()
+        db.commit()
 
     except HTTPException:
         raise
 
     except OSError:
+        db.rollback()
+
         if file_path and os.path.isfile(file_path):
             os.remove(file_path)
 
@@ -211,6 +221,8 @@ async def upload_file(
         )
 
     except Exception:
+        db.rollback()
+
         if file_path and os.path.isfile(file_path):
             os.remove(file_path)
 
@@ -220,10 +232,6 @@ async def upload_file(
             status_code=500,
             detail="An error occurred while uploading the file",
         )
-
-    finally:
-        if session is not None:
-            session.close()
 
     # Delete the old file only after the database update succeeds.
     # A failure here must not remove the new file.
