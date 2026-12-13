@@ -1,386 +1,139 @@
-import os
 from datetime import datetime, timedelta, timezone
 
-import pytest
-from db_helpers import get_connection
-from fastapi.testclient import TestClient
+from sqlalchemy import select
 
-import app.database as database
-from app.main import app
-from app.security_password import hash_password, pwd_context
+from app.models import PasswordReset, RefreshToken, User
 from app.password_reset import forgot_password
+from app.security_password import pwd_context
 
 
-TEST_DB = "test_crm.db"
+def _reset_row(db, user_id):
+    db.expire_all()
+
+    return db.scalar(
+        select(PasswordReset).where(PasswordReset.user_id == user_id)
+    )
 
 
-@pytest.fixture
-def client():
-    database.DATABASE = TEST_DB
+def test_reset_password_with_correct_token(client, make_user, db, reload):
+    user_id = make_user()
 
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
-
-    database.init_db()
-
-    yield TestClient(app)
-
-    try:
-        if os.path.exists(TEST_DB):
-            os.remove(TEST_DB)
-    except PermissionError:
-        pass
-
-
-def create_test_user():
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        password_hash = hash_password("ahmedtest")
-
-        cursor.execute(
-            """
-            INSERT INTO users
-            (
-                name,
-                email,
-                password,
-                role,
-                is_active,
-                is_verified
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "ahmed",
-                "ahmed@gmail.com",
-                password_hash,
-                "support",
-                1,
-                1,
-            ),
-        )
-
-        conn.commit()
-
-        return cursor.lastrowid
-
-    finally:
-        if conn is not None:
-            conn.close()
-
-
-def create_reset_token(user_id):
-    return forgot_password("ahmed@gmail.com")
-
-
-def test_reset_password_with_correct_token(client):
-    user_id = create_test_user()
-
-    token = create_reset_token(user_id)
+    token = forgot_password("ahmed@gmail.com", db)
 
     response = client.post(
         "/users/reset_password",
-        json={
-            "token": token,
-            "new_password": "azouztest",
-        },
+        json={"token": token, "new_password": "azouztest"},
     )
 
     assert response.status_code == 200
 
-    conn = None
+    assert _reset_row(db, user_id).used == 1
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
+    user = reload(User, user_id)
 
-        cursor.execute(
-            """
-            SELECT used
-            FROM password_resets
-            WHERE user_id=?
-            """,
-            (user_id,),
-        )
-
-        row = cursor.fetchone()
-
-        assert row is not None
-        assert row[0] == 1
-
-        cursor.execute(
-            """
-            SELECT password
-            FROM users
-            WHERE id=?
-            """,
-            (user_id,),
-        )
-
-        password_hash = cursor.fetchone()[0]
-
-        assert pwd_context.verify(
-            "azouztest",
-            password_hash,
-        ) is True
-
-    finally:
-        if conn is not None:
-            conn.close()
+    assert pwd_context.verify("azouztest", user.password) is True
 
 
-def test_reset_password_with_incorrect_token(client):
-    user_id = create_test_user()
+def test_reset_password_with_incorrect_token(client, make_user, reload):
+    user_id = make_user()
 
     response = client.post(
         "/users/reset_password",
-        json={
-            "token": "99999999",
-            "new_password": "azouztest",
-        },
+        json={"token": "99999999", "new_password": "azouztest"},
     )
 
     assert response.status_code == 401
 
-    conn = None
+    user = reload(User, user_id)
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            SELECT password
-            FROM users
-            WHERE id=?
-            """,
-            (user_id,),
-        )
-
-        password_hash = cursor.fetchone()[0]
-
-        assert pwd_context.verify(
-            "azouztest",
-            password_hash,
-        ) is False
-
-    finally:
-        if conn is not None:
-            conn.close()
+    assert pwd_context.verify("azouztest", user.password) is False
 
 
-def test_reset_password_with_expired_token(client):
-    user_id = create_test_user()
+def test_reset_password_with_expired_token(client, make_user, db, reload):
+    user_id = make_user()
 
-    token = create_reset_token(user_id)
+    token = forgot_password("ahmed@gmail.com", db)
 
-    expired_at = (
-        datetime.now(timezone.utc)
-        - timedelta(hours=1)
+    row = _reset_row(db, user_id)
+
+    assert row is not None
+
+    row.expires_at = (
+        datetime.now(timezone.utc) - timedelta(hours=1)
     ).isoformat()
-
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            UPDATE password_resets
-            SET expires_at=?
-            WHERE user_id=?
-            """,
-            (
-                expired_at,
-                user_id,
-            ),
-        )
-
-        assert cursor.rowcount == 1
-
-        conn.commit()
-
-    finally:
-        if conn is not None:
-            conn.close()
+    db.commit()
 
     response = client.post(
         "/users/reset_password",
-        json={
-            "token": token,
-            "new_password": "azouztest",
-        },
+        json={"token": token, "new_password": "azouztest"},
     )
 
     assert response.status_code == 401
 
-    conn = None
+    user = reload(User, user_id)
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            """
-            SELECT password
-            FROM users
-            WHERE id=?
-            """,
-            (user_id,),
-        )
-
-        password_hash = cursor.fetchone()[0]
-
-        assert pwd_context.verify(
-            "azouztest",
-            password_hash,
-        ) is False
-
-    finally:
-        if conn is not None:
-            conn.close()
+    assert pwd_context.verify("azouztest", user.password) is False
 
 
-def test_reset_password_with_old_token(client):
-    user_id = create_test_user()
+def test_reset_password_with_old_token(client, make_user, db, reload):
+    user_id = make_user()
 
-    token = create_reset_token(user_id)
+    token = forgot_password("ahmed@gmail.com", db)
 
     first_response = client.post(
         "/users/reset_password",
-        json={
-            "token": token,
-            "new_password": "azouztest",
-        },
+        json={"token": token, "new_password": "azouztest"},
     )
 
     assert first_response.status_code == 200
 
     second_response = client.post(
         "/users/reset_password",
-        json={
-            "token": token,
-            "new_password": "failedtest",
-        },
+        json={"token": token, "new_password": "failedtest"},
     )
 
     assert second_response.status_code == 401
 
-    conn = None
+    user = reload(User, user_id)
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
+    assert pwd_context.verify("azouztest", user.password) is True
+    assert pwd_context.verify("failedtest", user.password) is False
 
-        cursor.execute(
-            """
-            SELECT password
-            FROM users
-            WHERE id=?
-            """,
-            (user_id,),
+
+def test_reset_password_revokes_refresh_tokens(client, make_user, db):
+    user_id = make_user()
+
+    db.add(
+        RefreshToken(
+            user_id=user_id,
+            hash_refresh="test-refresh-hash",
+            token_type="refresh",
+            expires_at=(
+                datetime.now(timezone.utc) + timedelta(days=7)
+            ).isoformat(),
+            create_at=datetime.now(timezone.utc).isoformat(),
+            revoked=1,
         )
+    )
+    db.commit()
 
-        password_hash = cursor.fetchone()[0]
-
-        assert pwd_context.verify(
-            "azouztest",
-            password_hash,
-        ) is True
-
-        assert pwd_context.verify(
-            "failedtest",
-            password_hash,
-        ) is False
-
-    finally:
-        if conn is not None:
-            conn.close()
-
-
-def test_reset_password_revokes_refresh_tokens(client):
-    user_id = create_test_user()
-
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        expires_at = (
-            datetime.now(timezone.utc)
-            + timedelta(days=7)
-        ).isoformat()
-
-        cursor.execute(
-            """
-            INSERT INTO refresh_tokens
-            (
-                user_id,
-                hash_refresh,
-                token_type,
-                expires_at,
-                create_at,
-                revoked
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                user_id,
-                "test-refresh-hash",
-                "refresh",
-                expires_at,
-                datetime.now(timezone.utc).isoformat(),
-                1,
-            ),
-        )
-
-        conn.commit()
-
-    finally:
-        if conn is not None:
-            conn.close()
-
-    token = create_reset_token(user_id)
+    token = forgot_password("ahmed@gmail.com", db)
 
     response = client.post(
         "/users/reset_password",
-        json={
-            "token": token,
-            "new_password": "azouztest",
-        },
+        json={"token": token, "new_password": "azouztest"},
     )
 
     assert response.status_code == 200
 
-    conn = None
+    db.expire_all()
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
+    row = db.scalar(
+        select(RefreshToken).where(RefreshToken.user_id == user_id)
+    )
 
-        cursor.execute(
-            """
-            SELECT revoked
-            FROM refresh_tokens
-            WHERE user_id=?
-            """,
-            (user_id,),
-        )
-
-        row = cursor.fetchone()
-
-        assert row is not None
-        assert row[0] == 0
-
-    finally:
-        if conn is not None:
-            conn.close()
+    assert row is not None
+    assert row.revoked == 0
 
 
 def test_reset_password_page(client):
@@ -390,10 +143,56 @@ def test_reset_password_page(client):
     assert "text/html" in response.headers["content-type"]
 
 
-def test_forgot_password_unknown_email(client):
+def test_forgot_password_unknown_email(client, sent_emails):
     response = client.post(
         "/users/forgot_password",
         params={"email": "nobody@gmail.com"},
     )
 
     assert response.status_code == 200
+    assert sent_emails == []
+
+
+def test_forgot_password_sends_email_with_working_token(
+    client, make_user, sent_emails, db, reload
+):
+    user_id = make_user()
+
+    response = client.post(
+        "/users/forgot_password",
+        params={"email": "ahmed@gmail.com"},
+    )
+
+    assert response.status_code == 200
+
+    assert len(sent_emails) == 1
+    assert sent_emails[0]["kind"] == "reset"
+    assert sent_emails[0]["email"] == "ahmed@gmail.com"
+
+    reset = client.post(
+        "/users/reset_password",
+        json={
+            "token": sent_emails[0]["token"],
+            "new_password": "azouztest",
+        },
+    )
+
+    assert reset.status_code == 200
+
+    user = reload(User, user_id)
+
+    assert pwd_context.verify("azouztest", user.password) is True
+
+
+def test_forgot_password_inactive_user_gets_no_email(
+    client, make_user, sent_emails
+):
+    make_user(is_active=0)
+
+    response = client.post(
+        "/users/forgot_password",
+        params={"email": "ahmed@gmail.com"},
+    )
+
+    assert response.status_code == 200
+    assert sent_emails == []

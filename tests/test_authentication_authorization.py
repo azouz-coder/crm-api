@@ -1,98 +1,9 @@
-import os
-
-import pytest
-from db_helpers import get_connection
-from fastapi.testclient import TestClient
-
-import app.database as database
-import app.users_router as users
-from app.main import app
-from app.security_password import hash_password
+from app.models import User
 from app.tokens import create_access_token
 
 
-TEST_DB = "test_crm.db"
-
-
-@pytest.fixture
-def client(monkeypatch):
-    database.DATABASE = TEST_DB
-
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
-
-    database.init_db()
-
-    monkeypatch.setattr(
-        users,
-        "send_verification_email",
-        lambda email, token: True,
-    )
-
-    yield TestClient(app)
-
-    try:
-        if os.path.exists(TEST_DB):
-            os.remove(TEST_DB)
-    except PermissionError:
-        pass
-
-
-def create_test_user(
-    email="ahmed@gmail.com",
-    role="support",
-    is_active=1,
-    is_verified=1,
-):
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        password_hash = hash_password("ahmedtest")
-
-        cursor.execute(
-            """
-            INSERT INTO users
-            (name, email, password, role, is_active, is_verified)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "ahmed",
-                email,
-                password_hash,
-                role,
-                is_active,
-                is_verified,
-            ),
-        )
-
-        conn.commit()
-
-        return cursor.lastrowid
-
-    finally:
-        if conn is not None:
-            conn.close()
-
-
-def create_test_admin():
-    return create_test_user(
-        email="admin@gmail.com",
-        role="admin",
-        is_active=1,
-        is_verified=1,
-    )
-
-
-def test_correct_login(client):
-    create_test_user(
-        email="ahmed@gmail.com",
-        role="support",
-        is_active=1,
-        is_verified=1,
-    )
+def test_correct_login(client, make_user):
+    make_user(email="ahmed@gmail.com", role="support")
 
     response = client.post(
         "/users/login",
@@ -123,13 +34,8 @@ def test_login_with_email_not_found(client):
     assert response.status_code == 401
 
 
-def test_login_with_wrong_password(client):
-    create_test_user(
-        email="ahmed@gmail.com",
-        role="support",
-        is_active=1,
-        is_verified=1,
-    )
+def test_login_with_wrong_password(client, make_user):
+    make_user(email="ahmed@gmail.com")
 
     response = client.post(
         "/users/login",
@@ -142,13 +48,22 @@ def test_login_with_wrong_password(client):
     assert response.status_code == 401
 
 
-def test_login_with_email_not_verified(client):
-    create_test_user(
-        email="ahmed@gmail.com",
-        role="support",
-        is_active=1,
-        is_verified=0,
+def test_login_with_email_not_verified(client, make_user):
+    make_user(email="ahmed@gmail.com", is_verified=0)
+
+    response = client.post(
+        "/users/login",
+        data={
+            "username": "ahmed@gmail.com",
+            "password": "ahmedtest",
+        },
     )
+
+    assert response.status_code == 403
+
+
+def test_login_with_inactive_user(client, make_user):
+    make_user(email="ahmed@gmail.com", is_active=0)
 
     response = client.post(
         "/users/login",
@@ -162,158 +77,147 @@ def test_login_with_email_not_verified(client):
 
 
 def test_invalid_access_token(client):
-    headers = {
-        "Authorization": "Bearer yyyyyyyyyyyyyyyyyy",
-    }
-
     response = client.get(
         "/users/",
-        headers=headers,
+        headers={"Authorization": "Bearer yyyyyyyyyyyyyyyyyy"},
     )
 
     assert response.status_code == 401
 
 
-def test_authorization_admin_delete_user(client):
-    admin_id = create_test_admin()
+def test_get_me(client, make_user):
+    user_id = make_user(email="ahmed@gmail.com")
 
-    target_id = create_test_user(
-        email="support@gmail.com",
-        role="support",
-        is_active=1,
-        is_verified=1,
-    )
+    token = create_access_token(data={"sub": str(user_id)})
 
-    token = create_access_token(
-        data={
-            "sub": str(admin_id),
-        }
-    )
-
-    headers = {
-        "Authorization": f"Bearer {token}",
-    }
-
-    response = client.delete(
-        f"/users/{target_id}",
-        headers=headers,
+    response = client.get(
+        "/users/me",
+        headers={"Authorization": f"Bearer {token}"},
     )
 
     assert response.status_code == 200
-
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            "SELECT * FROM users WHERE id=?",
-            (target_id,),
-        )
-
-        assert cursor.fetchone() is None
-
-    finally:
-        if conn is not None:
-            conn.close()
+    assert response.json()["email"] == "ahmed@gmail.com"
 
 
-def test_authorization_sales_delete_user(client):
-    sales_id = create_test_user(
-        email="sales@gmail.com",
-        role="sales",
-        is_active=1,
-        is_verified=1,
+def test_token_of_deleted_user_is_rejected(client, make_user, db):
+    user_id = make_user(email="ahmed@gmail.com")
+
+    token = create_access_token(data={"sub": str(user_id)})
+
+    db.delete(db.get(User, user_id))
+    db.commit()
+
+    response = client.get(
+        "/users/me",
+        headers={"Authorization": f"Bearer {token}"},
     )
 
-    target_id = create_test_user(
-        email="support@gmail.com",
-        role="support",
-        is_active=1,
-        is_verified=1,
+    assert response.status_code == 401
+
+
+def test_authorization_admin_delete_user(
+    client, make_user, auth_headers, reload
+):
+    headers = auth_headers("admin")
+
+    target_id = make_user(email="support@gmail.com", role="support")
+
+    response = client.delete(f"/users/{target_id}", headers=headers)
+
+    assert response.status_code == 200
+    assert reload(User, target_id) is None
+
+
+def test_authorization_sales_delete_user(
+    client, make_user, auth_headers, reload
+):
+    headers = auth_headers("sales")
+
+    target_id = make_user(email="support@gmail.com", role="support")
+
+    response = client.delete(f"/users/{target_id}", headers=headers)
+
+    assert response.status_code == 403
+    assert reload(User, target_id) is not None
+
+
+def test_authorization_support_delete_user(
+    client, make_user, auth_headers, reload
+):
+    headers = auth_headers("support")
+
+    target_id = make_user(email="sales@gmail.com", role="sales")
+
+    response = client.delete(f"/users/{target_id}", headers=headers)
+
+    assert response.status_code == 403
+    assert reload(User, target_id) is not None
+
+
+def test_admin_creates_user_and_verification_email_is_sent(
+    client, auth_headers, sent_emails, reload
+):
+    headers = auth_headers("admin")
+
+    response = client.post(
+        "/users/",
+        json={
+            "name": "newuser",
+            "email": "new@gmail.com",
+            "password": "newpassword",
+        },
+        headers=headers,
     )
 
-    token = create_access_token(
-        data={
-            "sub": str(sales_id),
-        }
+    assert response.status_code == 201
+    assert response.json()["message"] == "User created successfully."
+
+    assert len(sent_emails) == 1
+    assert sent_emails[0]["kind"] == "verification"
+    assert sent_emails[0]["email"] == "new@gmail.com"
+
+    # The new account stays inactive until the email is verified.
+    verify = client.get(f"/users/verify/{sent_emails[0]['token']}")
+
+    assert verify.status_code == 200
+
+    login = client.post(
+        "/users/login",
+        data={"username": "new@gmail.com", "password": "newpassword"},
     )
 
-    headers = {
-        "Authorization": f"Bearer {token}",
-    }
+    assert login.status_code == 200
 
-    response = client.delete(
-        f"/users/{target_id}",
+
+def test_create_user_with_existing_email(client, auth_headers, make_user):
+    headers = auth_headers("admin")
+
+    make_user(email="taken@gmail.com")
+
+    response = client.post(
+        "/users/",
+        json={
+            "name": "newuser",
+            "email": "taken@gmail.com",
+            "password": "newpassword",
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 409
+
+
+def test_support_cannot_create_user(client, auth_headers):
+    headers = auth_headers("support")
+
+    response = client.post(
+        "/users/",
+        json={
+            "name": "newuser",
+            "email": "new@gmail.com",
+            "password": "newpassword",
+        },
         headers=headers,
     )
 
     assert response.status_code == 403
-
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            "SELECT * FROM users WHERE id=?",
-            (target_id,),
-        )
-
-        assert cursor.fetchone() is not None
-
-    finally:
-        if conn is not None:
-            conn.close()
-
-
-def test_authorization_support_delete_user(client):
-    support_id = create_test_user(
-        email="support1@gmail.com",
-        role="support",
-        is_active=1,
-        is_verified=1,
-    )
-
-    target_id = create_test_user(
-        email="sales@gmail.com",
-        role="sales",
-        is_active=1,
-        is_verified=1,
-    )
-
-    token = create_access_token(
-        data={
-            "sub": str(support_id),
-        }
-    )
-
-    headers = {
-        "Authorization": f"Bearer {token}",
-    }
-
-    response = client.delete(
-        f"/users/{target_id}",
-        headers=headers,
-    )
-
-    assert response.status_code == 403
-
-    conn = None
-
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            "SELECT * FROM users WHERE id=?",
-            (target_id,),
-        )
-
-        assert cursor.fetchone() is not None
-
-    finally:
-        if conn is not None:
-            conn.close()

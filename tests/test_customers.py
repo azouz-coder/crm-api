@@ -1,319 +1,312 @@
-import os
+from sqlalchemy import select
 
-import pytest
-from db_helpers import get_connection
-from fastapi.testclient import TestClient
-
-import app.database as database
-import app.users_router as users
-from app.main import app
-from app.security_password import hash_password
-from app.tokens import create_access_token
+from app.models import Customer, Order
 
 
-TEST_DB = "test_crm.db"
+CUSTOMER = {
+    "name": "Sara Ali",
+    "email": "sara@gmail.com",
+    "phone": "0785743578",
+    "company": "Google",
+}
 
 
-@pytest.fixture
-def client(monkeypatch):
-    database.DATABASE = TEST_DB
+def test_create_customer(client, auth_headers, db):
+    headers = auth_headers("admin")
 
-    if os.path.exists(TEST_DB):
-        os.remove(TEST_DB)
+    response = client.post("/customers/", json=CUSTOMER, headers=headers)
 
-    database.init_db()
+    assert response.status_code == 200
+    assert response.json()["message"] == "Customer created successfully"
 
-    monkeypatch.setattr(
-        users,
-        "send_verification_email",
-        lambda email, token: True,
+    customer = db.scalar(
+        select(Customer).where(Customer.email == "sara@gmail.com")
     )
 
-    yield TestClient(app)
-
-    try:
-        if os.path.exists(TEST_DB):
-            os.remove(TEST_DB)
-    except PermissionError:
-        pass
+    assert customer is not None
+    assert customer.name == "Sara Ali"
+    assert customer.company == "Google"
+    assert customer.status == "active"
 
 
-def create_test_user(
-    email="ahmed@gmail.com",
-    role="support",
-    is_active=1,
-    is_verified=1,
+def test_sales_can_create_customer(client, auth_headers):
+    headers = auth_headers("sales")
+
+    response = client.post("/customers/", json=CUSTOMER, headers=headers)
+
+    assert response.status_code == 200
+
+
+def test_support_cannot_create_customer(client, auth_headers):
+    headers = auth_headers("support")
+
+    response = client.post("/customers/", json=CUSTOMER, headers=headers)
+
+    assert response.status_code == 403
+
+
+def test_create_customer_with_existing_email(
+    client, auth_headers, make_customer
 ):
-    conn = None
+    headers = auth_headers("admin")
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
+    make_customer(email="sara@gmail.com")
 
-        password_hash = hash_password("ahmedtest")
+    response = client.post("/customers/", json=CUSTOMER, headers=headers)
 
-        cursor.execute(
-            """
-            INSERT INTO users
-            (
-                name,
-                email,
-                password,
-                role,
-                is_active,
-                is_verified
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "ahmed",
-                email,
-                password_hash,
-                role,
-                is_active,
-                is_verified,
-            ),
-        )
-
-        conn.commit()
-
-        return cursor.lastrowid
-
-    finally:
-        if conn is not None:
-            conn.close()
+    assert response.status_code == 409
 
 
-def test_correct_login(client):
-    create_test_user(
-        role="support",
-        is_active=1,
-        is_verified=1,
-    )
+def test_create_customer_with_invalid_data(client, auth_headers):
+    headers = auth_headers("admin")
 
     response = client.post(
-        "/users/login",
-        data={
-            "username": "ahmed@gmail.com",
-            "password": "ahmedtest",
-        },
+        "/customers/",
+        json={**CUSTOMER, "email": "not-an-email"},
+        headers=headers,
     )
+
+    assert response.status_code == 422
+
+
+def test_customers_require_login(client):
+    assert client.get("/customers/").status_code == 401
+
+
+def test_list_customers(client, auth_headers, make_customer):
+    headers = auth_headers("support")
+
+    make_customer(name="adel", email="adel@gmail.com")
+    make_customer(name="omar", email="omar@gmail.com")
+
+    response = client.get("/customers/", headers=headers)
+
+    assert response.status_code == 200
+    assert len(response.json()) == 2
+
+
+def test_get_customer(client, auth_headers, make_customer):
+    headers = auth_headers("support")
+    customer_id = make_customer()
+
+    response = client.get(f"/customers/{customer_id}", headers=headers)
 
     assert response.status_code == 200
 
     data = response.json()
 
-    assert "access_token" in data
-    assert "refresh_token" in data
-    assert data["token_type"] == "Bearer"
+    assert data["id"] == customer_id
+    assert data["name"] == "adel"
+    assert data["email"] == "adel@gmail.com"
+    assert data["status"] == "active"
 
 
-def test_login_with_email_not_found(client):
-    response = client.post(
-        "/users/login",
-        data={
-            "username": "ahmed@gmail.com",
-            "password": "ahmedtest",
-        },
-    )
+def test_get_customer_not_found(client, auth_headers):
+    headers = auth_headers("admin")
 
-    assert response.status_code == 401
+    response = client.get("/customers/999999", headers=headers)
+
+    assert response.status_code == 404
 
 
-def test_login_with_wrong_password(client):
-    create_test_user(
-        role="support",
-        is_active=1,
-        is_verified=1,
-    )
+def test_update_customer(client, auth_headers, make_customer, reload):
+    headers = auth_headers("sales")
+    customer_id = make_customer()
 
-    response = client.post(
-        "/users/login",
-        data={
-            "username": "ahmed@gmail.com",
-            "password": "999999",
-        },
-    )
-
-    assert response.status_code == 401
-
-
-def test_login_with_email_not_verified(client):
-    create_test_user(
-        role="support",
-        is_active=1,
-        is_verified=0,
-    )
-
-    response = client.post(
-        "/users/login",
-        data={
-            "username": "ahmed@gmail.com",
-            "password": "ahmedtest",
-        },
-    )
-
-    assert response.status_code == 403
-
-
-def test_invalid_access_token(client):
-    headers = {
-        "Authorization": "Bearer invalid-token",
-    }
-
-    response = client.get(
-        "/users/",
-        headers=headers,
-    )
-
-    assert response.status_code == 401
-
-
-def test_authorization_admin_delete_user(client):
-    admin_id = create_test_user(
-        email="admin@gmail.com",
-        role="admin",
-        is_active=1,
-        is_verified=1,
-    )
-
-    target_id = create_test_user(
-        email="support@gmail.com",
-        role="support",
-        is_active=1,
-        is_verified=1,
-    )
-
-    token = create_access_token(
-        data={
-            "sub": str(admin_id),
-        }
-    )
-
-    headers = {
-        "Authorization": f"Bearer {token}",
-    }
-
-    response = client.delete(
-        f"/users/{target_id}",
+    response = client.patch(
+        f"/customers/{customer_id}",
+        json={"company": "Microsoft", "status": "inactive"},
         headers=headers,
     )
 
     assert response.status_code == 200
 
-    conn = None
+    customer = reload(Customer, customer_id)
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute(
-            "SELECT id FROM users WHERE id=?",
-            (target_id,),
-        )
-
-        assert cursor.fetchone() is None
-
-    finally:
-        if conn is not None:
-            conn.close()
+    assert customer.company == "Microsoft"
+    assert customer.status == "inactive"
+    assert customer.name == "adel"
 
 
-def test_authorization_sales_delete_user(client):
-    sales_id = create_test_user(
-        email="sales@gmail.com",
-        role="sales",
-        is_active=1,
-        is_verified=1,
+def test_update_customer_without_fields(
+    client, auth_headers, make_customer
+):
+    headers = auth_headers("admin")
+    customer_id = make_customer()
+
+    response = client.patch(
+        f"/customers/{customer_id}",
+        json={},
+        headers=headers,
     )
 
-    target_id = create_test_user(
-        email="support@gmail.com",
-        role="support",
-        is_active=1,
-        is_verified=1,
+    assert response.status_code == 400
+
+
+def test_update_customer_with_existing_email(
+    client, auth_headers, make_customer
+):
+    headers = auth_headers("admin")
+
+    make_customer(name="adel", email="adel@gmail.com")
+    other_id = make_customer(name="omar", email="omar@gmail.com")
+
+    response = client.patch(
+        f"/customers/{other_id}",
+        json={"email": "adel@gmail.com"},
+        headers=headers,
     )
 
-    token = create_access_token(
-        data={
-            "sub": str(sales_id),
-        }
+    assert response.status_code == 409
+
+
+def test_update_customer_with_invalid_status(
+    client, auth_headers, make_customer
+):
+    headers = auth_headers("admin")
+    customer_id = make_customer()
+
+    response = client.patch(
+        f"/customers/{customer_id}",
+        json={"status": "vip"},
+        headers=headers,
     )
 
-    headers = {
-        "Authorization": f"Bearer {token}",
-    }
+    assert response.status_code == 422
 
-    response = client.delete(
-        f"/users/{target_id}",
+
+def test_update_customer_not_found(client, auth_headers):
+    headers = auth_headers("admin")
+
+    response = client.patch(
+        "/customers/999999",
+        json={"company": "Microsoft"},
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+
+
+def test_support_cannot_update_customer(
+    client, auth_headers, make_customer
+):
+    headers = auth_headers("support")
+    customer_id = make_customer()
+
+    response = client.patch(
+        f"/customers/{customer_id}",
+        json={"company": "Microsoft"},
         headers=headers,
     )
 
     assert response.status_code == 403
 
-    conn = None
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
+def test_delete_customer(client, auth_headers, make_customer, reload):
+    headers = auth_headers("admin")
+    customer_id = make_customer()
 
-        cursor.execute(
-            "SELECT id FROM users WHERE id=?",
-            (target_id,),
-        )
+    response = client.delete(f"/customers/{customer_id}", headers=headers)
 
-        assert cursor.fetchone() is not None
-
-    finally:
-        if conn is not None:
-            conn.close()
+    assert response.status_code == 200
+    assert reload(Customer, customer_id) is None
 
 
-def test_authorization_support_delete_user(client):
-    support_id = create_test_user(
-        email="support1@gmail.com",
-        role="support",
-        is_active=1,
-        is_verified=1,
-    )
+def test_delete_customer_also_deletes_its_orders(
+    client, auth_headers, make_customer, make_order, reload
+):
+    headers = auth_headers("admin")
+    customer_id = make_customer()
+    order_id = make_order(customer_id)
 
-    target_id = create_test_user(
-        email="sales@gmail.com",
-        role="sales",
-        is_active=1,
-        is_verified=1,
-    )
+    response = client.delete(f"/customers/{customer_id}", headers=headers)
 
-    token = create_access_token(
-        data={
-            "sub": str(support_id),
-        }
-    )
+    assert response.status_code == 200
+    assert reload(Order, order_id) is None
 
-    headers = {
-        "Authorization": f"Bearer {token}",
-    }
 
-    response = client.delete(
-        f"/users/{target_id}",
+def test_delete_customer_not_found(client, auth_headers):
+    headers = auth_headers("admin")
+
+    response = client.delete("/customers/999999", headers=headers)
+
+    assert response.status_code == 404
+
+
+def test_sales_cannot_delete_customer(
+    client, auth_headers, make_customer, reload
+):
+    headers = auth_headers("sales")
+    customer_id = make_customer()
+
+    response = client.delete(f"/customers/{customer_id}", headers=headers)
+
+    assert response.status_code == 403
+    assert reload(Customer, customer_id) is not None
+
+
+def test_search_customers(client, auth_headers, make_customer):
+    headers = auth_headers("support")
+
+    make_customer(name="adel ahmed", email="adel@gmail.com", status="active")
+    make_customer(name="adel omar", email="adel2@gmail.com", status="lead")
+    make_customer(name="sara", email="sara@gmail.com", status="active")
+
+    by_name = client.get(
+        "/customers/search",
+        params={"name": "adel"},
         headers=headers,
     )
 
-    assert response.status_code == 403
+    assert by_name.status_code == 200
+    assert len(by_name.json()) == 2
 
-    conn = None
+    by_status = client.get(
+        "/customers/search",
+        params={"status": "active"},
+        headers=headers,
+    )
 
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
+    assert len(by_status.json()) == 2
 
-        cursor.execute(
-            "SELECT id FROM users WHERE id=?",
-            (target_id,),
-        )
+    by_email = client.get(
+        "/customers/search",
+        params={"email": "sara@gmail.com"},
+        headers=headers,
+    )
 
-        assert cursor.fetchone() is not None
+    assert [c["name"] for c in by_email.json()] == ["sara"]
 
-    finally:
-        if conn is not None:
-            conn.close()
+
+def test_search_customers_pagination(client, auth_headers, make_customer):
+    headers = auth_headers("support")
+
+    for number in range(3):
+        make_customer(name=f"customer{number}", email=f"c{number}@gmail.com")
+
+    first_page = client.get(
+        "/customers/search",
+        params={"limit": 2, "offset": 0},
+        headers=headers,
+    )
+
+    second_page = client.get(
+        "/customers/search",
+        params={"limit": 2, "offset": 2},
+        headers=headers,
+    )
+
+    assert len(first_page.json()) == 2
+    assert len(second_page.json()) == 1
+
+
+def test_search_customers_with_invalid_limit(client, auth_headers):
+    headers = auth_headers("support")
+
+    response = client.get(
+        "/customers/search",
+        params={"limit": 0},
+        headers=headers,
+    )
+
+    assert response.status_code == 422
