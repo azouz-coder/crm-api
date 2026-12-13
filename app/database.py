@@ -1,41 +1,32 @@
-from sqlalchemy import create_engine, event
-from sqlalchemy.orm import Session
-from sqlalchemy.pool import NullPool
+from sqlalchemy import create_engine,URL
+from sqlalchemy.orm import sessionmaker
+from dotenv import load_dotenv
+import os
+load_dotenv()
+DB_HOST=os.getenv("DB_HOST")
+DB_PORT=os.getenv("DB_PORT","5432")
+DB_NAME=os.getenv("DB_NAME") 
+DB_USER=os.getenv("DB_USER")
+DB_PASSWORD=os.getenv("DB_PASSWORD")
+DATABSE_URL=URL.create(
+    drivername="postgresql+psycopg",
+    username=DB_USER,
+    password=DB_PASSWORD,
+    host=DB_HOST,
+    port=int(DB_PORT),
+    database=DB_NAME
+)
+engine = create_engine(DATABSE_URL)
 
-from app.models import Base
-
-
-DATABASE = "crm_system.db"
-
-_engines = {}
-
-
-def _enable_foreign_keys(dbapi_connection, connection_record):
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA foreign_keys = ON")
-    cursor.close()
-
-
-def get_engine():
-    # DATABASE is read on every call so the tests can point it elsewhere.
-    engine = _engines.get(DATABASE)
-
-    if engine is None:
-        engine = create_engine(
-            f"sqlite:///{DATABASE}",
-            connect_args={"check_same_thread": False},
-            poolclass=NullPool,
-        )
-        event.listen(engine, "connect", _enable_foreign_keys)
-        _engines[DATABASE] = engine
-
-    return engine
-
-
-def get_session() -> Session:
-    # Closing a session rolls back anything that was not committed.
-    return Session(get_engine())
-
-
-def init_db():
-    Base.metadata.create_all(get_engine())
+def create_db_engine(path):
+      return create_engine(f"sqlite:///{path}")
+def create_session_factory(engine):
+    return sessionmaker(bind=engine)
+SessionLocal = sessionmaker(bind=engine)
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+STORAGE_DIR = os.getenv("STORAGE_DIR", "storage")
