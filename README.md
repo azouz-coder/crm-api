@@ -1,10 +1,10 @@
-# CRM API
+CRM API
 
-A RESTful CRM API built with FastAPI, SQLAlchemy and PostgreSQL.
+A RESTful CRM API built with FastAPI, SQLAlchemy, and PostgreSQL.
 
 This project provides user authentication and role-based authorization, customer and order management, email verification, password reset, refresh tokens, file uploads, search, filtering, pagination, logging, and automated tests.
 
-## Features
+Features
 
 - JWT access tokens
 - Refresh tokens with rotation and revocation
@@ -17,57 +17,58 @@ This project provides user authentication and role-based authorization, customer
 - Search and filtering
 - Pagination
 - Customer file uploads
-- PostgreSQL database (SQLAlchemy ORM + Alembic migrations)
-- Docker and docker compose
+- PostgreSQL database with SQLAlchemy ORM and Alembic migrations
+- Docker and Docker Compose
 - Application logging
 - Automated tests with pytest
 
-## User Roles
+User Roles
 
-The API has three roles:
+The API supports three user roles:
 
-### Admin
+Admin
 
-- Create users
-- View users
-- Update users
+- Create, view, update, and delete users
 - Change user roles
-- Delete users
 - Full access to customers and orders
 
-### Sales
+Sales
 
-- Create customers
-- Update customers
-- Create orders
-- Update orders
+- Create and update customers
+- Create and update orders
 - View customers and orders
 
-### Support
+Support
 
-- View customers
-- View orders
+- View customers and orders
 - Update order status
 
-## Tech Stack
+Tech Stack
 
-- Python
-- FastAPI
-- PostgreSQL
-- SQLAlchemy
-- Alembic
-- Docker
-- Resend (email)
-- Pydantic
-- JWT
-- Passlib
-- bcrypt
-- python-dotenv
-- pytest
+- Language: Python
+- Framework: FastAPI
+- Database: PostgreSQL
+- ORM: SQLAlchemy
+- Migrations: Alembic
+- Validation: Pydantic
+- Authentication: JWT
+- Password Hashing: Passlib and bcrypt
+- Email Service: Resend
+- Containerization: Docker and Docker Compose
+- Testing: pytest
+- Environment Management: python-dotenv
 
-## Project Structure
+Live Deployment
 
-```text
+The CRM API is deployed on Railway.
+
+- API Base URL: https://crm-api-production-9dd506e4.up.railway.app
+- Interactive API Documentation: https://crm-api-production-9dd506e4.up.railway.app/docs
+
+The deployed application has been tested, including its core API operations.
+
+Project Structure
+
 crm-api/
 ├── app/
 │   ├── crud_customers.py
@@ -98,71 +99,156 @@ crm-api/
 │   ├── test_password_reset.py
 │   └── test_refresh_token.py
 │
+├── alembic/
 ├── .env.example
 ├── .gitignore
+├── Dockerfile
+├── docker-compose.yml
+├── alembic.ini
 ├── requirements.txt
 └── README.md
+
 Installation
-Clone the repository:
-git clone <your-repository-url>
+
+1. Clone the repository
+
+git clone https://github.com/azouz-coder/crm-api.git
 cd crm-api
-Create a virtual environment:
+
+2. Create a virtual environment
+
 python -m venv .venv
+
 Activate it on Windows:
+
 .venv\Scripts\Activate.ps1
-Install the dependencies:
+
+3. Install dependencies
+
 pip install -r requirements.txt
+
 Environment Variables
-Copy `.env.example` to `.env` and fill in the values:
-SECRET_KEY, DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, RESEND_API_KEY, EMAIL_FROM, BASE_URL
-Never commit your real .env file or credentials to GitHub.
-Database and migrations
-Start PostgreSQL (for example with docker compose: `docker compose up -d db`), then create the tables with Alembic:
+
+Create a ".env" file based on ".env.example" and configure the required environment variables:
+
+SECRET_KEY=your_secret_key
+
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=crm_db
+DB_USER=postgres
+DB_PASSWORD=your_password
+
+RESEND_API_KEY=your_resend_api_key
+EMAIL_FROM=your_verified_sender
+BASE_URL=http://localhost:8000
+
+Use your actual PostgreSQL and email configuration.
+
+Never commit your real ".env" file, API keys, passwords, or other credentials to GitHub.
+
+Database and Migrations
+
+Start PostgreSQL locally or using Docker Compose.
+
+To start only the database service:
+
+docker compose up -d db
+
+Apply database migrations:
+
 alembic upgrade head
+
+Alembic manages database schema changes and migrations.
+
 Running the API
+
 Start the development server:
+
 uvicorn app.main:app --reload
-Or run everything with Docker:
+
+Or run the application using Docker Compose:
+
 docker compose up --build
-The API will be available at:
+
+The local API will be available at:
+
 http://127.0.0.1:8000
+
 Interactive API documentation:
+
 http://127.0.0.1:8000/docs
+
 Testing
+
 Run the complete test suite:
+
 python -m pytest -v
-The tests use SQLAlchemy with a temporary database file, so no PostgreSQL server is needed. To run them on PostgreSQL instead, create an empty database whose name contains "test" and set TEST_DATABASE_URL.
+
+The tests use SQLAlchemy with a temporary database file, so a PostgreSQL server is not required for the default test configuration.
+
+To run tests against PostgreSQL, create an empty test database and configure "TEST_DATABASE_URL" according to the test configuration.
+
 The test suite covers:
-Authentication
-Authorization
-Login
-Access tokens
-Refresh tokens
-Email verification
-Password reset
-Customers
-Orders
-File uploads
-Role permissions
+
+- Authentication and authorization
+- Login and access tokens
+- Refresh token rotation and revocation
+- Email verification
+- Password reset
+- Customer management
+- Order management
+- File uploads
+- Role-based permissions
+
 Database
-The application uses PostgreSQL through SQLAlchemy (`app/database.py` provides `engine`, `SessionLocal` and the `get_db` dependency).
-Tables are created and changed only with Alembic migrations.
+
+The application uses PostgreSQL through SQLAlchemy.
+
+The database module ("app/database.py") provides:
+
+- SQLAlchemy engine
+- SessionLocal
+- Database session dependency ("get_db")
+
+Database schema changes are managed through Alembic migrations.
+
 Security
-The project includes:
-Password hashing with bcrypt
-JWT access tokens
-Refresh token hashing
-Refresh token expiration
-Refresh token revocation
-Expiring email verification tokens
-Expiring password reset tokens
-Role-based authorization
-Input validation with Pydantic
-Environment variables for secrets
-Real credentials and environment files should never be committed to the repository.
+
+The project implements several security mechanisms:
+
+- Password hashing with bcrypt
+- JWT access tokens
+- Refresh token hashing
+- Refresh token expiration
+- Refresh token revocation
+- Expiring email verification tokens
+- Expiring password reset tokens
+- Role-based authorization
+- Input validation with Pydantic
+- Environment variables for sensitive configuration
+
 API Documentation
-When the application is running, FastAPI automatically provides interactive API documentation at:
-http://127.0.0.1:8000/docs
+
+FastAPI automatically generates interactive API documentation.
+
+You can explore and test the available endpoints through:
+
+- Local: http://127.0.0.1:8000/docs
+- Production: https://crm-api-production-9dd506e4.up.railway.app/docs
+
 Project Status
-This project was built as a backend practice and portfolio project to apply authentication, authorization, database operations, API design, testing, and security concepts using FastAPI.
-The project uses PostgreSQL, Alembic and Docker. Future phases will cover deployment and external automation integrations.
+
+This is a completed backend portfolio project built to demonstrate practical skills in:
+
+- REST API development
+- Authentication and authorization
+- Relational database management
+- Database migrations
+- Automated testing
+- Docker-based development
+- Cloud deployment
+
+The application has been deployed and its core functionality has been tested.
+
+This project provides a foundation for developing larger backend systems, automation workflows, and AI-powered applications.
