@@ -24,6 +24,11 @@ class User(Base):
         String, server_default=text("CURRENT_TIMESTAMP")
     )
     is_verified: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    # Goes up by one whenever the password changes. Access tokens carry the
+    # number they were issued with, so older tokens stop working.
+    token_version: Mapped[int] = mapped_column(
+        Integer, server_default=text("0"), nullable=False
+    )
 
 
 class Customer(Base):

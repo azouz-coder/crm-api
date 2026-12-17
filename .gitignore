@@ -8,5 +8,6 @@ __pycache__/
 *.db
 
 uploads/*
+storage/
 
 .vscode/

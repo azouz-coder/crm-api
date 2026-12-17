@@ -57,7 +57,8 @@ def login(data: OAuth2PasswordRequestForm, db: Session):
         user_id = user.id
 
         access_token = create_access_token(
-            data={"sub": str(user_id)}
+            data={"sub": str(user_id)},
+            token_version=user.token_version,
         )
 
         refresh_token = create_refresh_token(user_id, db)[0]

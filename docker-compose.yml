@@ -17,6 +17,7 @@ services:
     build: .
     volumes:
       - .:/app
+      - storage_data:/app/storage
     ports:
       - "8000:8000"
     depends_on:
@@ -35,3 +36,4 @@ services:
       STORAGE_DIR: /app/storage
 volumes:
   postgres_data:
+  storage_data:

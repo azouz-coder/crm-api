@@ -168,6 +168,13 @@ def password_reset(reset, db: Session):
             .values(revoked=0)
         )
 
+        # Cancel the access tokens that were issued before this change.
+        db.execute(
+            update(User)
+            .where(User.id == user_id)
+            .values(token_version=User.token_version + 1)
+        )
+
         db.commit()
 
         logger.info("Password reset successfully for user: %s", user_id)

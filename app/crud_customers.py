@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.logger import logger
 from app.models import Customer
+from app.storage import remove_stored_file, resolve_storage_path
 
 
 def _customer_to_dict(customer: Customer) -> dict:
@@ -143,11 +144,7 @@ def delete_customer(customer_id: int, db: Session):
         )
 
     # Remove the uploaded file only after the database delete succeeds.
-    if file_path and os.path.isfile(file_path):
-        try:
-            os.remove(file_path)
-        except OSError:
-            logger.exception("Could not delete customer file")
+    remove_stored_file(file_path)
 
     logger.info("Customer deleted successfully")
 
@@ -183,10 +180,19 @@ def crud_search_costomer(
 
 
 def crud_get_file(customer_id: int, db: Session):
-    path = _get_customer_or_404(db, customer_id).file
+    stored_path = _get_customer_or_404(db, customer_id).file
 
-    if path is None:
+    if stored_path is None:
         logger.warning("Customer file not found")
+        raise HTTPException(
+            status_code=404,
+            detail="File not found"
+        )
+
+    try:
+        path = resolve_storage_path(stored_path)
+    except ValueError:
+        logger.error("Customer file path is outside the storage directory")
         raise HTTPException(
             status_code=404,
             detail="File not found"

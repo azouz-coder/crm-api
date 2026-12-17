@@ -30,7 +30,7 @@ if not SECRET_KEY:
     raise RuntimeError("SECRET_KEY is not configured")
 
 
-def create_access_token(data: dict) -> str:
+def create_access_token(data: dict, token_version: int = 0) -> str:
     to_encode = data.copy()
 
     expires_at = (
@@ -43,6 +43,7 @@ def create_access_token(data: dict) -> str:
             "jti": str(uuid.uuid4()),
             "exp": expires_at,
             "token_type": "access",
+            "tv": token_version,
         }
     )
 
@@ -90,6 +91,17 @@ def verify_access_token(
     if user is None:
         logger.warning(
             "Access token belongs to a deleted user: %s",
+            user_id,
+        )
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid access token",
+        )
+
+    # The password changed after this token was issued.
+    if payload.get("tv", 0) != user.token_version:
+        logger.warning(
+            "Access token issued before a password change: %s",
             user_id,
         )
         raise HTTPException(

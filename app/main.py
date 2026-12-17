@@ -1,13 +1,9 @@
-import os
-
 from fastapi import FastAPI
 
 from app.customers_router import router as customers_router
 from app.orders_router import router as orders_router
+from app.storage import ensure_storage_dirs
 from app.users_router import router as users_router
-
-
-UPLOADS_DIR = "uploads"
 
 
 def create_app() -> FastAPI:
@@ -18,7 +14,7 @@ def create_app() -> FastAPI:
 
     # The tables are created by Alembic: alembic upgrade head
 
-    os.makedirs(UPLOADS_DIR, exist_ok=True)
+    ensure_storage_dirs()
 
     app.include_router(users_router)
     app.include_router(customers_router)

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
@@ -19,6 +19,7 @@ from app.email_verification import (
     verification_email,
 )
 from app.login import login
+from app.models import User
 from app.password_reset import (
     forgot_password,
     password_reset,
@@ -34,6 +35,19 @@ from app.schema import (
 from app.send_email import (
     send_password_reset_email,
     send_verification_email,
+)
+from app.rate_limit import (
+    FORGOT_PASSWORD_EMAIL_LIMIT,
+    FORGOT_PASSWORD_IP_LIMIT,
+    LOGIN_FAILED_EMAIL_LIMIT,
+    LOGIN_IP_LIMIT,
+    RESET_PASSWORD_IP_LIMIT,
+    client_ip,
+    forget,
+    limit_attempts,
+    normalize_email,
+    record_failure,
+    refuse_if_blocked,
 )
 from app.security_password import auth2_scheme
 from app.tokens import (
@@ -90,10 +104,20 @@ def verify_email(
 
 @router.post("/forgot_password")
 def forgot_passwords(
+    request: Request,
     email: str,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
+    # The limits apply to any email, known or not, so the answer
+    # never tells whether an account exists.
+    limit_attempts(
+        "forgot-ip", client_ip(request), *FORGOT_PASSWORD_IP_LIMIT
+    )
+    limit_attempts(
+        "forgot-email", normalize_email(email), *FORGOT_PASSWORD_EMAIL_LIMIT
+    )
+
     token = forgot_password(email, db)
 
     if token is not None:
@@ -152,9 +176,14 @@ def reset_password_page():
 
 @router.post("/reset_password")
 def reset_passwords(
+    request: Request,
     reset: ResetPassword,
     db: Session = Depends(get_db),
 ):
+    limit_attempts(
+        "reset-ip", client_ip(request), *RESET_PASSWORD_IP_LIMIT
+    )
+
     return password_reset(reset, db)
 
 
@@ -163,10 +192,29 @@ def reset_passwords(
     response_model=ResponseLogin,
 )
 def user_login(
+    request: Request,
     data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ):
-    return login(data, db)
+    limit_attempts("login-ip", client_ip(request), *LOGIN_IP_LIMIT)
+
+    email = normalize_email(data.username)
+
+    # Too many wrong passwords for this email: refuse before checking.
+    refuse_if_blocked("login-email", email, *LOGIN_FAILED_EMAIL_LIMIT)
+
+    try:
+        result = login(data, db)
+    except HTTPException as error:
+        if error.status_code == 401:
+            record_failure(
+                "login-email", email, LOGIN_FAILED_EMAIL_LIMIT[1]
+            )
+        raise
+
+    forget("login-email", email)
+
+    return result
 
 
 @router.get(
@@ -197,7 +245,8 @@ def refresh_token(
     new_access = create_access_token(
         data={
             "sub": str(user_id),
-        }
+        },
+        token_version=db.get(User, user_id).token_version,
     )
 
     new_refresh = create_refresh_token(

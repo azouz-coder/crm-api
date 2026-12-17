@@ -16,6 +16,7 @@ env/
 # Uploaded files
 uploads/
 avatars/
+storage/
 
 # IDE
 .vscode/

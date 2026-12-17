@@ -1,5 +1,4 @@
 import os
-import uuid
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
@@ -18,6 +17,7 @@ from app.tokens import require_admin
 from app.database import get_db
 from app.logger import logger
 from app.models import Customer
+from app.storage import new_upload_path, remove_stored_file
 
 
 router = APIRouter(
@@ -32,6 +32,40 @@ ALLOWED_IMAGE_TYPES = {
 }
 
 MAX_FILE_SIZE = 5 * 1024 * 1024
+
+# The file is read in small pieces so that an oversized upload is rejected
+# as soon as it passes the limit, not after it was all loaded in memory.
+READ_CHUNK_SIZE = 64 * 1024
+
+
+async def read_limited(
+    file: UploadFile,
+    max_size: int = MAX_FILE_SIZE,
+    already_read: bytes = b"",
+) -> bytes:
+    content = bytearray(already_read)
+
+    if len(content) > max_size:
+        raise HTTPException(
+            status_code=413,
+            detail="File is too large. Maximum size is 5 MB",
+        )
+
+    while True:
+        chunk = await file.read(READ_CHUNK_SIZE)
+
+        if not chunk:
+            break
+
+        content.extend(chunk)
+
+        if len(content) > max_size:
+            raise HTTPException(
+                status_code=413,
+                detail="File is too large. Maximum size is 5 MB",
+            )
+
+    return bytes(content)
 
 
 @router.get("/search")
@@ -135,7 +169,8 @@ async def upload_file(
     ),
     db: Session = Depends(get_db),
 ):
-    file_path = None
+    relative_path = None
+    full_path = None
     old_file = None
 
     try:
@@ -179,31 +214,23 @@ async def upload_file(
                 detail="Invalid JPEG file",
             )
 
-        # Return to the beginning before reading the complete file.
-        await file.seek(0)
-
-        content = await file.read()
-
-        if len(content) > MAX_FILE_SIZE:
-            raise HTTPException(
-                status_code=413,
-                detail="File is too large. Maximum size is 5 MB",
-            )
+        # Read the rest in chunks. It stops with 413 as soon as the
+        # file is bigger than the limit.
+        content = await read_limited(file, already_read=header)
 
         extension = ALLOWED_IMAGE_TYPES[file.content_type]
 
-        filename = f"{uuid.uuid4()}{extension}"
-        file_path = os.path.join("uploads", filename)
+        relative_path, full_path = new_upload_path(extension)
 
-        os.makedirs("uploads", exist_ok=True)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
 
         # Save the new file.
-        with open(file_path, "wb") as output_file:
+        with open(full_path, "wb") as output_file:
             output_file.write(content)
 
         # Update the database.
         old_file = customer.file
-        customer.file = file_path
+        customer.file = relative_path
         db.commit()
 
     except HTTPException:
@@ -212,8 +239,10 @@ async def upload_file(
     except OSError:
         db.rollback()
 
-        if file_path and os.path.isfile(file_path):
-            os.remove(file_path)
+        if full_path and os.path.isfile(full_path):
+            os.remove(full_path)
+
+        logger.exception("Could not save the uploaded file")
 
         raise HTTPException(
             status_code=500,
@@ -223,8 +252,8 @@ async def upload_file(
     except Exception:
         db.rollback()
 
-        if file_path and os.path.isfile(file_path):
-            os.remove(file_path)
+        if full_path and os.path.isfile(full_path):
+            os.remove(full_path)
 
         logger.exception("Unexpected error while uploading a file")
 
@@ -235,11 +264,8 @@ async def upload_file(
 
     # Delete the old file only after the database update succeeds.
     # A failure here must not remove the new file.
-    if old_file and old_file != file_path and os.path.isfile(old_file):
-        try:
-            os.remove(old_file)
-        except OSError:
-            logger.exception("Could not delete the old file")
+    if old_file and old_file != relative_path:
+        remove_stored_file(old_file)
 
     return {
         "message": "File uploaded successfully",

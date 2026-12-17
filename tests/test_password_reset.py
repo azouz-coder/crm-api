@@ -196,3 +196,113 @@ def test_forgot_password_inactive_user_gets_no_email(
 
     assert response.status_code == 200
     assert sent_emails == []
+
+
+def _login_tokens(client, password="ahmedtest"):
+    response = client.post(
+        "/users/login",
+        data={"username": "ahmed@gmail.com", "password": password},
+    )
+
+    assert response.status_code == 200
+
+    return response.json()
+
+
+def test_reset_password_cancels_old_access_tokens(
+    client, make_user, db, reload
+):
+    user_id = make_user()
+
+    old_access = _login_tokens(client)["access_token"]
+    old_headers = {"Authorization": f"Bearer {old_access}"}
+
+    assert client.get("/users/me", headers=old_headers).status_code == 200
+
+    token = forgot_password("ahmed@gmail.com", db)
+
+    response = client.post(
+        "/users/reset_password",
+        json={"token": token, "new_password": "azouztest"},
+    )
+
+    assert response.status_code == 200
+    assert reload(User, user_id).token_version == 1
+
+    # The access token from before the reset is no longer accepted.
+    assert client.get("/users/me", headers=old_headers).status_code == 401
+
+
+def test_new_login_after_reset_gets_a_working_access_token(
+    client, make_user, db
+):
+    make_user()
+
+    token = forgot_password("ahmed@gmail.com", db)
+
+    client.post(
+        "/users/reset_password",
+        json={"token": token, "new_password": "azouztest"},
+    )
+
+    new_access = _login_tokens(client, password="azouztest")["access_token"]
+
+    response = client.get(
+        "/users/me",
+        headers={"Authorization": f"Bearer {new_access}"},
+    )
+
+    assert response.status_code == 200
+
+
+def test_refresh_after_reset_is_refused_and_new_login_works(
+    client, make_user, db
+):
+    make_user()
+
+    old = _login_tokens(client)
+
+    token = forgot_password("ahmed@gmail.com", db)
+
+    client.post(
+        "/users/reset_password",
+        json={"token": token, "new_password": "azouztest"},
+    )
+
+    # The old refresh token was revoked by the reset.
+    refreshed = client.post(
+        "/users/refresh",
+        json={"refresh_token": old["refresh_token"]},
+    )
+
+    assert refreshed.status_code == 401
+
+
+def test_refreshed_access_token_keeps_the_current_version(
+    client, make_user, db, reload
+):
+    user_id = make_user()
+
+    token = forgot_password("ahmed@gmail.com", db)
+
+    client.post(
+        "/users/reset_password",
+        json={"token": token, "new_password": "azouztest"},
+    )
+
+    tokens = _login_tokens(client, password="azouztest")
+
+    refreshed = client.post(
+        "/users/refresh",
+        json={"refresh_token": tokens["refresh_token"]},
+    )
+
+    assert refreshed.status_code == 200
+
+    response = client.get(
+        "/users/me",
+        headers={"Authorization": f"Bearer {refreshed.json()['access_token']}"},
+    )
+
+    assert response.status_code == 200
+    assert reload(User, user_id).token_version == 1

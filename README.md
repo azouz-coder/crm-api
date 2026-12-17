@@ -143,7 +143,25 @@ RESEND_API_KEY=your_resend_api_key
 EMAIL_FROM=your_verified_sender
 BASE_URL=http://localhost:8000
 
+STORAGE_DIR=storage
+
 Use your actual PostgreSQL and email configuration.
+
+Uploaded files (customer images) are saved under STORAGE_DIR, in its "uploads" folder. The database keeps only the path relative to STORAGE_DIR, for example "uploads/<id>.jpg".
+
+Persistent storage on Railway
+
+The filesystem of a Railway service is deleted on every deploy, so uploads need a Volume:
+
+1. In the Railway project, add a Volume to the API service and mount it at /data.
+2. Add the variable STORAGE_DIR=/data to the API service.
+3. Redeploy. Files uploaded after this stay between deploys.
+
+Files uploaded before the Volume existed are already lost, and their records point to files that are missing. The API answers 404 for them until a new file is uploaded.
+
+After deploying a version that adds a migration, run "alembic upgrade head" against the production database.
+
+Rate limits (login, forgot password, reset password) are kept in memory, per process, and reset when the server restarts. The Dockerfile starts uvicorn with "--proxy-headers --forwarded-allow-ips *" so they see the real client IP behind the Railway proxy; if the start command is set in the Railway dashboard, use the same options there. Set RATE_LIMIT_ENABLED=false to turn the limits off.
 
 Never commit your real ".env" file, API keys, passwords, or other credentials to GitHub.
 
@@ -227,6 +245,9 @@ The project implements several security mechanisms:
 - Role-based authorization
 - Input validation with Pydantic
 - Environment variables for sensitive configuration
+- Rate limiting on login, forgot password, and reset password (in memory, per process)
+- Access tokens are cancelled after a password reset (users.token_version)
+- Uploads are read in chunks and refused as soon as they pass 5 MB
 
 API Documentation
 

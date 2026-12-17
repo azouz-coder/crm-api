@@ -1,7 +1,12 @@
 import os
+import tempfile
 
 # Must be set before the app is imported (tokens.py refuses to start without it).
 os.environ.setdefault("SECRET_KEY", "test-secret-key-not-for-production")
+
+# Importing the app creates the storage folders, so point them at a temporary
+# folder instead of the project directory.
+os.environ.setdefault("STORAGE_DIR", tempfile.mkdtemp(prefix="crm-test-storage-"))
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,8 +19,19 @@ import app.users_router as users_router
 from app.database import get_db
 from app.main import app
 from app.models import Base
+from app.rate_limit import limiter
 from app.security_password import hash_password
 from app.tokens import create_access_token
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limiter():
+    """The limiter keeps counters in memory, so start every test clean."""
+    limiter.reset()
+
+    yield
+
+    limiter.reset()
 
 
 @pytest.fixture
@@ -114,8 +130,8 @@ def client(test_db_engine, monkeypatch, tmp_path, sent_emails):
         fake_send_password_reset_email,
     )
 
-    # Uploaded files go to ./uploads, so run every test in an empty folder.
-    monkeypatch.chdir(tmp_path)
+    # Every test gets its own empty storage folder for uploaded files.
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path / "storage"))
 
     yield TestClient(app)
 
