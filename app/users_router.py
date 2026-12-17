@@ -80,31 +80,6 @@ def create_users(
         "message": "User created successfully.",
     }
 
-@router.post("/register", status_code=201)
-def create_users(
-    user: CreateUser,
-    db: Session = Depends(get_db),
-):
-    user_id = create_user(user, db)
-
-    token = verification_email(user_id, db)
-
-    email_sent = send_verification_email(
-        user.email,
-        token,
-    )
-
-    if not email_sent:
-        return {
-            "message": (
-                "User created successfully, "
-                "but the verification email could not be sent."
-            )
-        }
-
-    return {
-        "message": "User created successfully.",
-    }
 @router.get("/verify/{token}")
 def verify_email(
     token: str,
